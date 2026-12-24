@@ -3,25 +3,24 @@ package trader.portfolio;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Service;
+import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
-import trader.config.Options.Side;
-import trader.config.Web;
+import trader.client.JsonWriter;
+import trader.config.TradingProperties;
+import trader.config.TradingProperties.Side;
 
-@Service
-public class Ledger {
+@Repository
+public class PortfolioRepository {
   private final JdbcTemplate db;
   private final ObjectMapper mapper;
-  private final Web web;
 
-  public Ledger(JdbcTemplate db, ObjectMapper mapper, Web web) {
+  public PortfolioRepository(JdbcTemplate db, ObjectMapper mapper) {
     this.db = db;
     this.mapper = mapper;
-    this.web = web;
   }
 
-  public void configure(trader.config.Options options) {
-    String config = web.json(options);
+  public void configure(TradingProperties options) {
+    String config = JsonWriter.write(mapper, options);
     db.update(
         "update settings set running=false,config=?::jsonb where config is distinct from ?::jsonb",
         config,
@@ -36,27 +35,27 @@ public class Ledger {
     db.update(
         "insert into portfolios values(?,?::jsonb) on conflict do nothing",
         id,
-        web.json(new Book(initial)));
+        JsonWriter.write(mapper, new Portfolio(initial)));
   }
 
-  public Book load(String id) {
+  public Portfolio load(String id) {
     try {
       return mapper.readValue(
           db.queryForObject("select state from portfolios where id=?", String.class, id),
-          Book.class);
+          Portfolio.class);
     } catch (Exception e) {
-      throw new IllegalStateException();
+      throw new IllegalStateException("Ошибка чтения портфеля " + id, e);
     }
   }
 
-  public record Pending(UUID key, Side side, double quantity) {}
+  public record PendingOrder(UUID key, Side side, double quantity) {}
 
-  public Optional<Pending> pending(String id) {
+  public Optional<PendingOrder> pending(String id) {
     return db
         .query(
             "select id,side,quantity from orders where portfolio=? and status='PENDING'",
             (r, i) ->
-                new Pending(
+                new PendingOrder(
                     r.getObject(1, UUID.class), Side.valueOf(r.getString(2)), r.getDouble(3)),
             id)
         .stream()
@@ -64,7 +63,7 @@ public class Ledger {
   }
 
   @Transactional
-  public boolean reserve(String id, Book b, Pending order, boolean offlineDemo) {
+  public boolean reserve(String id, Portfolio portfolio, PendingOrder order, boolean offlineDemo) {
     if (!offlineDemo
         && !db.queryForObject("select running from settings for update", Boolean.class))
       return false;
@@ -72,22 +71,23 @@ public class Ledger {
             "insert into orders values(?,?,?,?,?,'PENDING',now()) on conflict do nothing",
             order.key,
             id,
-            b.candle,
+            portfolio.candle(),
             order.side.name(),
             order.quantity)
         == 0) return false;
-    save(id, b);
+    save(id, portfolio);
     return true;
   }
 
   @Transactional
-  public void save(String id, Book b) {
-    db.update("update portfolios set state=?::jsonb where id=?", web.json(b), id);
-    db.update("insert into history(portfolio,equity) values(?,?)", id, b.equity());
+  public void save(String id, Portfolio portfolio) {
+    db.update(
+        "update portfolios set state=?::jsonb where id=?", JsonWriter.write(mapper, portfolio), id);
+    db.update("insert into history(portfolio,equity) values(?,?)", id, portfolio.equity());
   }
 
   @Transactional
-  public void settle(String id, Book b, Pending order, Book.Fill fill) {
+  public void settle(String id, Portfolio portfolio, PendingOrder order, Portfolio.OrderFill fill) {
     if (!Double.isFinite(fill.qty()) || fill.qty() > order.quantity + 1e-10 || fill.qty() < 0)
       throw new IllegalStateException();
     boolean filled = fill.qty() > 0;
@@ -97,14 +97,14 @@ public class Ledger {
             order.key)
         != 1) throw new IllegalStateException();
     if (filled) {
-      b.apply(order.side, fill);
+      portfolio.apply(order.side, fill);
       db.update(
           "insert into trades values(?,now(),?,?,?)",
           order.key,
           fill.qty(),
           fill.price(),
           fill.fee());
-      save(id, b);
+      save(id, portfolio);
     }
   }
 }

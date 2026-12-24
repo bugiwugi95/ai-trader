@@ -4,7 +4,7 @@ import java.util.*;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties("agent")
-public record Options(
+public record TradingProperties(
     boolean demo,
     int minutes,
     Set<Market> markets,
@@ -71,7 +71,7 @@ public record Options(
     HOLD
   }
 
-  public Options {
+  public TradingProperties {
     if (!(minutes > 0
         && calls >= 1
         && calls <= 4
@@ -93,6 +93,11 @@ public record Options(
       if (!(x > 0 && x <= 1)) throw new IllegalArgumentException("Проверьте лимиты");
     if (!(fee >= 0 && fee < 1 && slippage >= 0 && slippage < 1))
       throw new IllegalArgumentException("Проверьте издержки");
+  }
+
+  public boolean offlineDemo() {
+    String token = System.getenv("TELEGRAM_BOT_TOKEN");
+    return demo && (token == null || token.isBlank());
   }
 
   public boolean external(Market m, Mode mode) {
