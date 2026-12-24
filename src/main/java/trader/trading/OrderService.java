@@ -27,7 +27,8 @@ public record OrderService(
       Mode mode,
       Side side,
       double qty,
-      boolean offline) {
+      boolean offline,
+      String reason) {
     if (properties.external(market, mode)) broker(market).check(side, qty, portfolio.mark());
     var order = new PendingOrder(UUID.randomUUID(), side, qty);
     if (!portfolios.reserve(id, portfolio, order, offline))
@@ -41,7 +42,7 @@ public record OrderService(
       return "Отправлено на сверку";
     }
     var fill = paperTrading.execute(side, qty, portfolio.mark());
-    portfolios.settle(id, portfolio, order, fill);
+    finish(id, portfolio, order, fill, reason);
     return "Исполнено %s %.8f по %.2f, комиссия %.4f"
         .formatted(side, fill.qty(), fill.price(), fill.fee());
   }
@@ -72,7 +73,28 @@ public record OrderService(
 
   private void finish(
       String id, Portfolio portfolio, PendingOrder order, Portfolio.OrderFill fill) {
+    finish(id, portfolio, order, fill, "Сверка ранее созданной заявки");
+  }
+
+  private void finish(
+      String id, Portfolio portfolio, PendingOrder order, Portfolio.OrderFill fill, String reason) {
+    var profit =
+        order.side() == Side.SELL && fill.qty() > 0
+            ? fill.price()
+                .subtract(portfolio.entry())
+                .multiply(java.math.BigDecimal.valueOf(fill.qty()))
+                .subtract(fill.fee())
+            : null;
     portfolios.settle(id, portfolio, order, fill);
-    notifier.orderSettled(id, order.side(), fill);
+    try {
+      notifier.orderSettled(
+          new TradingNotifier.Receipt(id, order.side(), fill, portfolio.cash(), profit, reason));
+    } catch (RuntimeException e) {
+      LoggerFactory.getLogger(OrderService.class)
+          .warn(
+              "event=trade_notification_failed portfolio={} error={}",
+              id,
+              e.getClass().getSimpleName());
+    }
   }
 }

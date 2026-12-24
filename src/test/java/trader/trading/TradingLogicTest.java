@@ -284,4 +284,34 @@ class TradingLogicTest {
         IllegalStateException.class, () -> advisor.assess("x", Mode.CASCADE, "SBER", signal));
     verify(giga, times(1)).ask(any(), anyString());
   }
+
+  @Test
+  void paperSaleReceiptIncludesBothCommissions() {
+    var portfolios = mock(PortfolioRepository.class);
+    when(portfolios.reserve(anyString(), any(), any(), anyBoolean())).thenReturn(true);
+    doAnswer(
+            call -> {
+              PortfolioRepository.PendingOrder order = call.getArgument(2);
+              portfolio.apply(order.side(), call.getArgument(3));
+              return null;
+            })
+        .when(portfolios)
+        .settle(anyString(), any(), any(), any());
+    var notifier = mock(TradingNotifier.class);
+    var orders =
+        new OrderService(
+            properties, portfolios, notifier, List.of(), new PaperTradingService(properties));
+    orders.execute(
+        "x", portfolio, Market.STOCK, Mode.ALGO, Side.BUY, 10, false, "Технический сигнал");
+    portfolio.update(310, LocalDate.now());
+    orders.execute(
+        "x", portfolio, Market.STOCK, Mode.ALGO, Side.SELL, 10, false, "Технический сигнал");
+    verify(notifier)
+        .orderSettled(
+            argThat(
+                r ->
+                    r.side() == Side.SELL
+                        && r.profit().compareTo(portfolio.cash().subtract(portfolio.initial()))
+                            == 0));
+  }
 }

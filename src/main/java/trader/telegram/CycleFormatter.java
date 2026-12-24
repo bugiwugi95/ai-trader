@@ -1,66 +1,81 @@
 package trader.telegram;
 
-import java.time.*;
-import java.time.format.DateTimeFormatter;
+import static trader.telegram.Ui.*;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.*;
 import trader.market.TechnicalIndicators;
 import trader.trading.CycleReport;
 
 final class CycleFormatter {
-  private static final DateTimeFormatter TIME =
-      DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm:ss").withZone(ZoneId.of("Europe/Moscow"));
-
   private CycleFormatter() {}
 
-  static String time(Instant instant) {
-    return instant == null ? "—" : TIME.format(instant) + " МСК";
+  static String summary(CycleReport report, String mode, BigDecimal profit, String tokens) {
+    var out =
+        new StringBuilder("📊 <b>AI Trader | ").append(time(report.startedAt())).append("</b>\n\n");
+    out.append(
+        report.nextAt() == null
+            ? "⏹ Торговля остановлена"
+            : report.hasErrors() ? "🟠 Есть ошибки анализа" : "🟢 Система работает");
+    out.append("\nРежим: ").append(mode).append("\n\nСбербанк — ");
+    var data = indicators(report);
+    out.append(data == null ? "нет свежей цены" : number(data.price(), 2) + " ₽");
+    if (report.waitingReason().isEmpty()) {
+      for (var result : report.results()) out.append("\n\n").append(StrategyText.line(result));
+    } else out.append("\n").append(report.waitingReason()).append(". Ожидаем новые данные.");
+    long trades = report.results().stream().filter(StrategyText::filled).count();
+    out.append("\n\n<b>Итоги цикла</b>\nСделок: ")
+        .append(trades)
+        .append("\nПрибыль за сегодня: ")
+        .append(signed(profit))
+        .append("\nРасход токенов: ")
+        .append(tokens)
+        .append("\n\nСледующий анализ: ")
+        .append(time(report.nextAt()));
+    return out.toString();
   }
 
-  static String format(CycleReport report, Instant next) {
-    var out = new StringBuilder("Анализ · ").append(time(report.startedAt()));
-    String previous = "";
-    for (var result : report.results()) {
-      if (!previous.equals(result.symbol())) {
-        previous = result.symbol();
-        out.append("\n\n").append(previous);
-        var data = result.indicators();
-        if (data != null)
-          out.append(
-              " %.2f %s\nRSI %.2f · EMA %.2f / %.2f\nMACD %.3f · сигнал %.3f\nТехника %s · %s"
-                  .formatted(
-                      data.price(),
-                      result.currency(),
-                      data.rsi(),
-                      data.fast(),
-                      data.slow(),
-                      data.macd(),
-                      data.signal(),
-                      data.side(),
-                      explain(data)));
-      }
+  static TechnicalIndicators indicators(CycleReport report) {
+    return report.results().stream()
+        .map(CycleReport.Result::indicators)
+        .filter(Objects::nonNull)
+        .findFirst()
+        .orElse(null);
+  }
+
+  static String analysis(CycleReport report, Instant next) {
+    var out =
+        new StringBuilder("🔍 <b>Анализ рынка · Сбербанк</b>\n")
+            .append(date(report.startedAt()))
+            .append(" · Самара\n");
+    var d = indicators(report);
+    if (d != null) {
+      out.append("\nЦена: ")
+          .append(number(d.price(), 2))
+          .append(" ₽\nСигнал: ")
+          .append(action(d.side()));
       out.append("\n")
-          .append(result.portfolio())
-          .append(" · ")
-          .append(result.decision() == null ? "—" : result.decision())
-          .append("\n");
-      var reason = result.rationale();
-      out.append(reason.length() > 180 ? reason.substring(0, 180) + "…" : reason)
-          .append(" · ")
-          .append(result.outcome());
-      var balance = result.balance();
-      if (balance != null)
-        out.append(
-            "\nКапитал %.2f %s · доступно %.2f · позиция %.8f"
-                .formatted(
-                    balance.equity(), result.currency(), balance.cash(), balance.quantity()));
+          .append(
+              switch (d.side()) {
+                case BUY ->
+                    "Краткосрочная средняя цена выше долгосрочной. Есть условия для покупки.";
+                case SELL ->
+                    "Краткосрочная средняя цена ниже долгосрочной. Есть условия для продажи.";
+                case HOLD -> "Показатели не дают согласованного сигнала.";
+              });
+      out.append("\n\n<b>Подробные показатели</b>\nСила движения (RSI): ")
+          .append(number(d.rsi(), 2))
+          .append("\nСредние цены (EMA): ")
+          .append(number(d.fast(), 2))
+          .append(" / ")
+          .append(number(d.slow(), 2))
+          .append("\nИмпульс (MACD): ")
+          .append(number(d.macd(), 3))
+          .append("\nСигнальная линия: ")
+          .append(number(d.signal(), 3));
     }
+    for (var result : report.results()) out.append("\n\n").append(StrategyText.line(result));
     return out.append("\n\nСледующий анализ: ").append(time(next)).toString();
-  }
-
-  private static String explain(TechnicalIndicators data) {
-    return switch (data.side()) {
-      case BUY -> "быстрая EMA выше медленной, MACD выше сигнала, RSI ниже верхней границы";
-      case SELL -> "быстрая EMA ниже медленной, MACD ниже сигнала, RSI выше нижней границы";
-      case HOLD -> "условия EMA, MACD и RSI не совпали";
-    };
   }
 }

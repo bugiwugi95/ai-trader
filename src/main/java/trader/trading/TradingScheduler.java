@@ -93,9 +93,15 @@ public class TradingScheduler {
       var report =
           new CycleReport(
               started, next, results, results.stream().anyMatch(CycleReport.Result::error));
+      boolean repeat =
+          !report.waitingReason().isEmpty()
+              && history
+                  .latest()
+                  .map(previous -> previous.waitingReason().equals(report.waitingReason()))
+                  .orElse(false);
       history.save(report);
       if (report.hasErrors()) failure = "Ошибки анализа или исполнения";
-      if (history.notificationsEnabled()) sendSummary(report);
+      if (!repeat && history.notificationsEnabled()) sendSummary(report);
     } catch (RuntimeException e) {
       failure = e.getClass().getSimpleName();
       log.error("event=cycle_failed at={} error={}", started, failure);

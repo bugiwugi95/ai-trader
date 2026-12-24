@@ -8,7 +8,11 @@ import trader.config.TradingProperties.Market;
 
 @Service
 public record MarketDataService(List<MarketDataProvider> providers, TradingProperties properties) {
-  public record MarketSnapshot(long time, TechnicalIndicators data) {}
+  public record MarketSnapshot(long time, TechnicalIndicators data, boolean closed) {
+    public MarketSnapshot(long time, TechnicalIndicators data) {
+      this(time, data, false);
+    }
+  }
 
   public MarketSnapshot read(Market m) {
     var now = Instant.now();
@@ -24,10 +28,10 @@ public record MarketDataService(List<MarketDataProvider> providers, TradingPrope
                     + .017 * (i % 2 == 0 ? 1 : -1)));
       return new MarketSnapshot(slot, TechnicalIndicators.of(prices, properties));
     }
-    var bars =
-        providers.stream().filter(p -> p.market() == m).findFirst().orElseThrow().candles(now);
+    var provider = providers.stream().filter(p -> p.market() == m).findFirst().orElseThrow();
+    var bars = provider.candles(now);
     if (bars.isEmpty() || bars.lastKey() > t - 900 || bars.lastKey() < t - 1860)
-      throw new IllegalStateException("Нет свежей свечи");
+      return new MarketSnapshot(t, null, provider.closed());
     return new MarketSnapshot(
         bars.lastKey(), TechnicalIndicators.of(new ArrayList<>(bars.values()), properties));
   }

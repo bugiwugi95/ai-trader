@@ -9,10 +9,13 @@ import trader.config.*;
 @Component
 public class TelegramClient {
   private final JsonHttpClient httpClient;
+  private final TelegramNavigation navigation;
   private final String token = System.getenv("TELEGRAM_BOT_TOKEN");
   final long owner;
 
-  public TelegramClient(JsonHttpClient httpClient, TradingProperties options) {
+  public TelegramClient(
+      JsonHttpClient httpClient, TradingProperties options, TelegramNavigation navigation) {
+    this.navigation = navigation;
     if (!options.demo()) TradingProperties.secret("TELEGRAM_BOT_TOKEN");
     this.httpClient = httpClient;
     owner = enabled() ? Long.parseLong(TradingProperties.secret("TELEGRAM_ALLOWED_USER_ID")) : 0;
@@ -31,17 +34,30 @@ public class TelegramClient {
     return response.required("result");
   }
 
-  void sendOrThrow(String message) {
+  void show(String message, String screen) {
     if (!enabled()) {
       LoggerFactory.getLogger(TelegramClient.class).info("{}", message);
       return;
     }
-    call("sendMessage", Map.of("chat_id", owner, "text", message));
+    for (String page : Ui.pages(message))
+      call(
+          "sendMessage",
+          Map.of(
+              "chat_id",
+              owner,
+              "text",
+              page,
+              "parse_mode",
+              "HTML",
+              "link_preview_options",
+              Map.of("is_disabled", true),
+              "reply_markup",
+              navigation.keyboard(screen)));
   }
 
   public void send(String message) {
     try {
-      sendOrThrow(message);
+      show(message, "/trades");
     } catch (Exception e) {
       LoggerFactory.getLogger(TelegramClient.class)
           .warn("Ошибка уведомления Telegram ({})", e.getClass().getSimpleName());

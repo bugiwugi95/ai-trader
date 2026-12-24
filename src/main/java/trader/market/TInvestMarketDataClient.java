@@ -36,6 +36,17 @@ public record TInvestMarketDataClient(TInvestClient client, TradingProperties pr
     return bars;
   }
 
+  @Override
+  public boolean closed() {
+    String status =
+        client
+            .stock("MarketDataService/GetTradingStatus", Map.of("instrumentId", TInvestClient.FIGI))
+            .required("tradingStatus")
+            .asText();
+    return "SECURITY_TRADING_STATUS_NOT_AVAILABLE_FOR_TRADING".equals(status)
+        || "SECURITY_TRADING_STATUS_SESSION_CLOSE".equals(status);
+  }
+
   @jakarta.annotation.PostConstruct
   void validateCredentials() {
     if (!properties.demo() && properties.markets().contains(Market.STOCK)) {

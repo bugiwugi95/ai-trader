@@ -5,7 +5,6 @@ import java.util.*;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import trader.portfolio.*;
 
 @Component
 public class TelegramBot {
@@ -17,47 +16,6 @@ public class TelegramBot {
     this.api = api;
     this.reports = reports;
     this.updates = updates;
-  }
-
-  static final String[] commands = {
-    "start",
-    "status",
-    "portfolio",
-    "trades",
-    "analysis",
-    "models",
-    "tokens",
-    "report",
-    "settings",
-    "run",
-    "stop"
-  };
-  static final String[] labels = {
-    "Меню",
-    "Состояние",
-    "Портфели",
-    "Сделки",
-    "Анализ",
-    "Модели",
-    "Токены",
-    "Доходность",
-    "Настройки",
-    "Запустить",
-    "Остановить"
-  };
-
-  private Object keyboard(String command) {
-    var rows = new ArrayList<List<Map<String, String>>>();
-    for (int i = 0; i < commands.length; i++) {
-      if (i % 2 == 0) rows.add(new ArrayList<>());
-      rows.getLast().add(Map.of("text", labels[i], "callback_data", "/" + commands[i]));
-    }
-    if (command.equals("/settings") || command.startsWith("/summaries_"))
-      rows.add(
-          List.of(
-              Map.of("text", "Включить сводки", "callback_data", "/summaries_on"),
-              Map.of("text", "Отключить сводки", "callback_data", "/summaries_off")));
-    return Map.of("inline_keyboard", rows);
   }
 
   @Scheduled(fixedDelay = 1000)
@@ -102,19 +60,11 @@ public class TelegramBot {
       } catch (Exception ignored) {
         /* Истёк срок ответа на кнопку. */
       }
-    api.call(
-        "sendMessage",
-        Map.of(
-            "chat_id",
-            api.owner,
-            "text",
-            reports.answer(command),
-            "reply_markup",
-            keyboard(command)));
+    api.show(reports.answer(command), command);
   }
 
-  @Scheduled(cron = "0 55 23 * * *", zone = "Europe/Moscow")
+  @Scheduled(cron = "0 55 23 * * *", zone = "Europe/Samara")
   public void daily() {
-    if (reports.notificationsEnabled()) api.send(reports.answer("/report"));
+    if (reports.notificationsEnabled()) api.show(reports.answer("/report"), "/report");
   }
 }

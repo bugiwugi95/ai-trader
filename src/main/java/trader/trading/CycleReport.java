@@ -9,6 +9,17 @@ import trader.portfolio.Portfolio;
 
 public record CycleReport(
     Instant startedAt, Instant nextAt, List<Result> results, boolean hasErrors) {
+  public String waitingReason() {
+    if (results.isEmpty() || results.stream().anyMatch(Result::error)) return "";
+    String outcome = results.getFirst().outcome();
+    if (!results.stream().allMatch(r -> outcome.equals(r.outcome()))) return "";
+    return switch (outcome) {
+      case "Нет новой свечи", "Свеча уже обработана" -> "Нет новой свечи";
+      case "Рынок закрыт" -> outcome;
+      default -> "";
+    };
+  }
+
   public record Balance(BigDecimal equity, BigDecimal cash, BigDecimal quantity) {
     static Balance of(Portfolio p) {
       return new Balance(p.equity(), p.cash(), p.qty());
