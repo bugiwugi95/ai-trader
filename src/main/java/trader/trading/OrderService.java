@@ -20,7 +20,7 @@ public record OrderService(
     return brokers.stream().filter(broker -> broker.market() == market).findFirst().orElseThrow();
   }
 
-  void execute(
+  String execute(
       String id,
       Portfolio portfolio,
       Market market,
@@ -30,14 +30,20 @@ public record OrderService(
       boolean offline) {
     if (properties.external(market, mode)) broker(market).check(side, qty, portfolio.mark());
     var order = new PendingOrder(UUID.randomUUID(), side, qty);
-    if (!portfolios.reserve(id, portfolio, order, offline)) return;
+    if (!portfolios.reserve(id, portfolio, order, offline))
+      return "Остановка или заявка уже зарегистрирована";
     if (properties.external(market, mode)) {
       if (!portfolios.running()) {
         portfolios.settle(id, portfolio, order, new Portfolio.OrderFill(0, 0, 0));
-        return;
+        return "Остановлено до отправки";
       }
       broker(market).submit(side, qty, order.key());
-    } else finish(id, portfolio, order, paperTrading.execute(side, qty, portfolio.mark()));
+      return "Отправлено на сверку";
+    }
+    var fill = paperTrading.execute(side, qty, portfolio.mark());
+    portfolios.settle(id, portfolio, order, fill);
+    return "Исполнено %s %.8f по %.2f, комиссия %.4f"
+        .formatted(side, fill.qty(), fill.price(), fill.fee());
   }
 
   public synchronized void reconcile() {

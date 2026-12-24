@@ -22,14 +22,6 @@ public class ReportRepository {
         String.class);
   }
 
-  public List<String> analysis() {
-    return db.queryForList(
-        "select portfolio||' · '||model||' — '||verdict||coalesce(', уверенность"
-            + " '||round((details->>'confidence')::numeric*100)||'%','') from decisions"
-            + " order by id desc limit 12",
-        String.class);
-  }
-
   public List<String> models() {
     return db.queryForList(
         "select model||' — попыток '||count(*)||', ответов '||count(details)||', доп."

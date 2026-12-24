@@ -31,13 +31,17 @@ public class TelegramClient {
     return response.required("result");
   }
 
-  public void send(String message) {
+  void sendOrThrow(String message) {
     if (!enabled()) {
       LoggerFactory.getLogger(TelegramClient.class).info("{}", message);
       return;
     }
+    call("sendMessage", Map.of("chat_id", owner, "text", message));
+  }
+
+  public void send(String message) {
     try {
-      call("sendMessage", Map.of("chat_id", owner, "text", message));
+      sendOrThrow(message);
     } catch (Exception e) {
       LoggerFactory.getLogger(TelegramClient.class)
           .warn("Ошибка уведомления Telegram ({})", e.getClass().getSimpleName());

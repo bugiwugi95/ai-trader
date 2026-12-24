@@ -64,8 +64,13 @@ public class AiDecisionService {
 
   private static final int RESERVE = 1536;
 
-  public synchronized Side confirm(String id, Mode mode, String symbol, TechnicalIndicators data) {
-    if (mode == Mode.ALGO || data.side() == Side.HOLD) return data.side();
+  public record Assessment(Side side, String reason) {}
+
+  public synchronized Assessment assess(
+      String id, Mode mode, String symbol, TechnicalIndicators data) {
+    if (mode == Mode.ALGO || data.side() == Side.HOLD)
+      return new Assessment(
+          data.side(), mode == Mode.ALGO ? "Технический сигнал" : "Нет сигнала для подтверждения");
     var models =
         mode == Mode.SINGLE
             ? List.of(properties.single())
@@ -93,9 +98,19 @@ public class AiDecisionService {
           };
       decisions.complete(
           key, verdict + (unclear ? " (неоднозначно)" : ""), JsonWriter.write(mapper, d));
-      if (!unclear) return d.action == data.side() ? d.action : Side.HOLD;
+      if (!unclear) {
+        boolean confirmed = d.action == data.side();
+        return new Assessment(
+            confirmed ? d.action : Side.HOLD,
+            m.id
+                + " "
+                + d.action
+                + ": "
+                + d.reason()
+                + (confirmed ? "" : " (сигнал не подтверждён)"));
+      }
     }
-    return Side.HOLD;
+    return new Assessment(Side.HOLD, "Нет уверенного подтверждения ИИ");
   }
 
   private Decision requestDecision(long key, Model m, String symbol, TechnicalIndicators data) {

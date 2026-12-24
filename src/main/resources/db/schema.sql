@@ -12,3 +12,13 @@ create index decisions_time on decisions(at_time);
 --changeset trader:2
 alter table settings add column config jsonb;
 create unique index one_pending on orders(portfolio) where status='PENDING';
+
+--changeset trader:3
+alter table settings add column cycle_notifications boolean not null default true;
+create table trading_cycles (
+  id bigserial primary key,
+  started_at timestamptz not null,
+  next_at timestamptz,
+  results jsonb not null,
+  has_errors boolean not null
+);
