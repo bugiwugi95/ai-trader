@@ -10,10 +10,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 @SpringBootTest(properties = "spring.datasource.url=${TEST_DB_URL}")
 @EnabledIfEnvironmentVariable(named = "TEST_DB_URL", matches = "jdbc:postgresql:.*")
 class MenuTest {
-  @Autowired Bot bot;
+  @Autowired Reports reports;
 
   @Test
   void allCommands() {
-    for (String cmd : Bot.commands) assertTrue(bot.answer("/" + cmd).startsWith("ДЕМО"));
+    for (String cmd : Bot.commands) assertTrue(reports.answer("/" + cmd).startsWith("ДЕМО"));
   }
 }

@@ -1,6 +1,7 @@
 package trader.telegram;
 
 import java.util.*;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import trader.config.*;
 
@@ -29,13 +30,14 @@ public class Notify {
 
   public void send(String message) {
     if (!enabled()) {
-      System.out.println(message);
+      LoggerFactory.getLogger(Notify.class).info("{}", message);
       return;
     }
     try {
       call("sendMessage", Map.of("chat_id", owner, "text", message));
     } catch (Exception e) {
-      System.err.println("Ошибка уведомления Telegram");
+      LoggerFactory.getLogger(Notify.class)
+          .warn("Ошибка уведомления Telegram ({})", e.getClass().getSimpleName());
     }
   }
 }

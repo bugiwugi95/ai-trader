@@ -1,19 +1,21 @@
 package trader.ai;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import java.util.*;
 import org.springframework.stereotype.Component;
 import trader.config.*;
 import trader.config.Options.Model;
 
 @Component
-public class Giga {
+public class Giga implements AiProvider {
   private final Web web;
   private String token;
   private long expires;
   private final Set<String> available = new HashSet<>();
 
-  public Giga(Web web) {
+  private final Options c;
+
+  public Giga(Web web, Options c) {
+    this.c = c;
     this.web = web;
   }
 
@@ -39,26 +41,42 @@ public class Giga {
     expires = until;
   }
 
-  public synchronized JsonNode ask(Model model, String prompt) {
+  public synchronized Reply ask(Model model, String prompt) {
     try {
       if (System.currentTimeMillis() + 60000 >= expires) refresh();
       if (!available.contains(model.id)) throw new IllegalStateException();
-      return web.request(
-          "https://api.giga.chat/v1/chat/completions",
-          Map.of(
-              "model",
-              model.id,
-              "messages",
-              List.of(Map.of("role", "user", "content", prompt)),
-              "max_tokens",
-              256,
-              "stream",
-              false),
-          "Authorization",
-          "Bearer " + token);
+      var response =
+          web.request(
+              "https://api.giga.chat/v1/chat/completions",
+              Map.of(
+                  "model",
+                  model.id,
+                  "messages",
+                  List.of(Map.of("role", "user", "content", prompt)),
+                  "max_tokens",
+                  256,
+                  "stream",
+                  false),
+              "Authorization",
+              "Bearer " + token);
+      var usage = response.required("usage").required("total_tokens");
+      if (!usage.isIntegralNumber() || !usage.canConvertToInt() || usage.asInt() < 1)
+        throw new IllegalArgumentException("Нет данных о расходе токенов");
+      var choice = response.path("choices").path(0);
+      return new Reply(
+          usage.asInt(),
+          "stop".equals(choice.path("finish_reason").asText()),
+          choice.path("message").path("content").textValue());
     } catch (RuntimeException e) {
       expires = 0;
       throw e;
+    }
+  }
+
+  @jakarta.annotation.PostConstruct
+  void validateCredentials() {
+    if (!c.demo() && c.modes().stream().anyMatch(mode -> mode != Options.Mode.ALGO)) {
+      Options.secret("GIGACHAT_AUTH_KEY");
     }
   }
 }

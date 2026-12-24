@@ -27,7 +27,7 @@ class DatabaseTest {
     var buy = new Quotes.Snapshot(1, new Indicators(300, 55, 301, 299, 2, 1, Side.BUY));
     engine.step(id, Market.STOCK, Mode.CASCADE, buy);
     engine.step(id, Market.STOCK, Mode.CASCADE, buy);
-    assertEquals(40, ledger.load(id).qty);
+    assertEquals(40, ledger.load(id).qty().doubleValue());
     assertEquals(
         2,
         db.queryForObject("select count(*) from decisions where portfolio=?", Integer.class, id));
@@ -36,8 +36,8 @@ class DatabaseTest {
         Market.STOCK,
         Mode.CASCADE,
         new Quotes.Snapshot(2, new Indicators(270, 20, 301, 299, 2, 1, Side.HOLD)));
-    assertEquals(0, ledger.load(id).qty);
-    assertTrue(ledger.load(id).cash < 99000);
+    assertEquals(0, ledger.load(id).qty().doubleValue());
+    assertTrue(ledger.load(id).cash().doubleValue() < 99000);
     assertEquals(
         2, db.queryForObject("select count(*) from orders where portfolio=?", Integer.class, id));
   }

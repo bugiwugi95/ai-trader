@@ -48,8 +48,23 @@ class CoreTest {
   final ObjectMapper mapper = new ObjectMapper();
   final Giga giga = mock(Giga.class);
   final JdbcTemplate db = mock(JdbcTemplate.class);
-  final Advisor advisor = new Advisor(giga, c, db, new Web(mapper), mapper);
+  final Advisor advisor =
+      new Advisor(
+          giga, c, new trader.ai.repository.DecisionRepository(db), new Web(mapper), mapper);
   final Indicators signal = new Indicators(300, 55, 301, 299, 2, 1, Side.BUY);
+
+  @Test
+  void legacyBalance() throws Exception {
+    var legacy =
+        mapper.readValue(
+            "{\"cash\":0.3,\"initial\":0.3,\"qty\":0,\"entry\":0,\"mark\":0.1,\"opening\":0.3,\"peak\":0.3,\"candle\":7}",
+            Book.class);
+    legacy.apply(Side.BUY, new Book.Fill(3, 0.1, 0));
+    var restored = mapper.readValue(mapper.writeValueAsString(legacy), Book.class);
+    assertEquals(7, restored.candle());
+    assertEquals(0, restored.cash().signum());
+    assertEquals(0, restored.equity().compareTo(new java.math.BigDecimal("0.3")));
+  }
 
   @BeforeEach
   void start() {
@@ -79,45 +94,46 @@ class CoreTest {
 
   @Test
   void lotAndCosts() {
-    var broker = new Broker(null, null, c);
+    var broker = new trader.broker.PaperBroker(c);
     double q = risk.size(b, Market.STOCK, Side.BUY);
     assertEquals(40, q);
-    b.apply(Side.BUY, broker.paper(Side.BUY, q, 300));
-    assertEquals(100000 - 12000 * 1.001 * 1.001, b.cash, 1e-6);
+    b.apply(Side.BUY, broker.paper(Side.BUY, q, java.math.BigDecimal.valueOf(300)));
+    assertEquals(100000 - 12000 * 1.001 * 1.001, b.cash().doubleValue(), 1e-6);
     assertEquals(0, risk.size(b, Market.STOCK, Side.BUY));
-    b.apply(Side.SELL, broker.paper(Side.SELL, q, 310));
-    assertEquals(100000 - 12000 * 1.001 * 1.001 + 12400 * .999 * .999, b.equity(), 1e-6);
-    assertEquals(0, b.qty);
+    b.apply(Side.SELL, broker.paper(Side.SELL, q, java.math.BigDecimal.valueOf(310)));
+    assertEquals(
+        100000 - 12000 * 1.001 * 1.001 + 12400 * .999 * .999, b.equity().doubleValue(), 1e-6);
+    assertEquals(0, b.qty().doubleValue());
   }
 
   @Test
   void noShortOrCredit() {
     assertThrows(IllegalStateException.class, () -> b.apply(Side.SELL, new Book.Fill(1, 10, 0)));
     assertThrows(IllegalStateException.class, () -> b.apply(Side.BUY, new Book.Fill(1000, 100, 1)));
-    assertEquals(100000, b.cash);
+    assertEquals(100000, b.cash().doubleValue());
   }
 
   @Test
-  void stops() {
+  void stops() throws Exception {
     b.apply(Side.BUY, new Book.Fill(10, 300, 0));
-    b.mark = 290;
+    mapper.updateValue(b, Map.of("mark", 290));
     assertEquals("Стоп-лосс", risk.limit(b));
-    b.mark = 320;
+    mapper.updateValue(b, Map.of("mark", 320));
     assertEquals("Фиксация прибыли", risk.limit(b));
-    b.opening = 106000;
+    mapper.updateValue(b, Map.of("opening", 106000));
     assertEquals("Дневной убыток", risk.limit(b));
-    b.peak = 120000;
+    mapper.updateValue(b, Map.of("peak", 120000));
     assertEquals("Максимальная просадка", risk.limit(b));
     assertEquals(10, risk.size(b, Market.STOCK, Side.SELL));
   }
 
   @Test
-  void freezeNewEntries() {
-    b.cash = 96000;
+  void freezeNewEntries() throws Exception {
+    mapper.updateValue(b, Map.of("cash", 96000));
     assertEquals(0, risk.size(b, Market.STOCK, Side.BUY));
     b.update(300, LocalDate.now().plusDays(1));
     assertTrue(risk.size(b, Market.STOCK, Side.BUY) > 0);
-    b.peak = 110000;
+    mapper.updateValue(b, Map.of("peak", 110000));
     assertEquals(0, risk.size(b, Market.STOCK, Side.BUY));
   }
 
@@ -128,13 +144,8 @@ class CoreTest {
         .formatted(review);
   }
 
-  com.fasterxml.jackson.databind.JsonNode response(String text) {
-    return mapper.valueToTree(
-        Map.of(
-            "usage",
-            Map.of("total_tokens", 145),
-            "choices",
-            List.of(Map.of("finish_reason", "stop", "message", Map.of("content", text)))));
+  AiProvider.Reply response(String text) {
+    return new AiProvider.Reply(145, true, text);
   }
 
   @Test

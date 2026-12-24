@@ -20,7 +20,7 @@ public class Web {
     try {
       return mapper.writeValueAsString(o);
     } catch (Exception e) {
-      throw new IllegalArgumentException();
+      throw new IllegalArgumentException("Ошибка JSON", e);
     }
   }
 
@@ -42,9 +42,9 @@ public class Web {
       return mapper.readTree(response.body());
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw new IllegalStateException();
+      throw new IllegalStateException("Запрос прерван", e);
     } catch (java.io.IOException e) {
-      throw new IllegalStateException("Сбой API");
+      throw new IllegalStateException("Сбой API", e);
     }
   }
 }

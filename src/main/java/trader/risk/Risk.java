@@ -1,5 +1,8 @@
 package trader.risk;
 
+import static java.math.BigDecimal.*;
+
+import java.math.RoundingMode;
 import org.springframework.stereotype.Component;
 import trader.config.Options;
 import trader.config.Options.*;
@@ -8,18 +11,29 @@ import trader.portfolio.Book;
 @Component
 public record Risk(Options c) {
   public String limit(Book b) {
-    if (b.equity() <= b.peak * (1 - c.drawdown())) return "Максимальная просадка";
-    if (b.equity() <= b.opening * (1 - c.dailyLoss())) return "Дневной убыток";
-    if (b.qty > 0 && b.mark <= b.entry * (1 - c.stopLoss())) return "Стоп-лосс";
-    if (b.qty > 0 && b.mark >= b.entry * (1 + c.takeProfit())) return "Фиксация прибыли";
+    if (b.equity().compareTo(b.peak().multiply(ONE.subtract(valueOf(c.drawdown())))) <= 0)
+      return "Максимальная просадка";
+    if (b.equity().compareTo(b.opening().multiply(ONE.subtract(valueOf(c.dailyLoss())))) <= 0)
+      return "Дневной убыток";
+    if (b.qty().signum() > 0
+        && b.mark().compareTo(b.entry().multiply(ONE.subtract(valueOf(c.stopLoss())))) <= 0)
+      return "Стоп-лосс";
+    if (b.qty().signum() > 0
+        && b.mark().compareTo(b.entry().multiply(ONE.add(valueOf(c.takeProfit())))) >= 0)
+      return "Фиксация прибыли";
     return "";
   }
 
   public double size(Book b, Market market, Side side) {
-    if (side == Side.SELL) return b.qty;
-    if (side != Side.BUY || b.qty > 0 || !limit(b).isEmpty()) return 0;
-    double budget = Math.min(b.cash, c.position() * b.equity());
-    return Math.floor(budget / (b.mark * (1 + c.slippage()) * (1 + c.fee())) / market.step())
-        * market.step();
+    if (side == Side.SELL) return b.qty().doubleValue();
+    if (side != Side.BUY || b.qty().signum() > 0 || !limit(b).isEmpty()) return 0;
+    var budget = b.cash().min(valueOf(c.position()).multiply(b.equity()));
+    var step = valueOf(market.step());
+    var cost =
+        b.mark()
+            .multiply(ONE.add(valueOf(c.slippage())))
+            .multiply(ONE.add(valueOf(c.fee())))
+            .multiply(step);
+    return budget.divide(cost, 0, RoundingMode.FLOOR).multiply(step).doubleValue();
   }
 }

@@ -3,12 +3,12 @@ package trader.portfolio;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Service;
+import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import trader.config.Options.Side;
 import trader.config.Web;
 
-@Service
+@Repository
 public class Ledger {
   private final JdbcTemplate db;
   private final ObjectMapper mapper;
@@ -45,7 +45,7 @@ public class Ledger {
           db.queryForObject("select state from portfolios where id=?", String.class, id),
           Book.class);
     } catch (Exception e) {
-      throw new IllegalStateException();
+      throw new IllegalStateException("Ошибка чтения портфеля " + id, e);
     }
   }
 
@@ -72,7 +72,7 @@ public class Ledger {
             "insert into orders values(?,?,?,?,?,'PENDING',now()) on conflict do nothing",
             order.key,
             id,
-            b.candle,
+            b.candle(),
             order.side.name(),
             order.quantity)
         == 0) return false;

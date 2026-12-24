@@ -3,24 +3,25 @@ package trader.ai;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
 import java.util.*;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import trader.ai.repository.DecisionRepository;
 import trader.config.*;
 import trader.config.Options.*;
 import trader.market.Indicators;
 
 @Component
 public class Advisor {
-  private final Giga giga;
+  private final AiProvider provider;
   private final Options c;
-  private final JdbcTemplate db;
+  private final DecisionRepository decisions;
   private final Web web;
   private final ObjectReader reader;
 
-  public Advisor(Giga giga, Options c, JdbcTemplate db, Web web, ObjectMapper mapper) {
-    this.giga = giga;
+  public Advisor(
+      AiProvider provider, Options c, DecisionRepository decisions, Web web, ObjectMapper mapper) {
+    this.provider = provider;
     this.c = c;
-    this.db = db;
+    this.decisions = decisions;
     this.web = web;
     reader =
         mapper
@@ -52,7 +53,7 @@ public class Advisor {
           score,
           n.get("review").asBoolean());
     } catch (Exception e) {
-      throw new IllegalArgumentException("Некорректное решение");
+      throw new IllegalArgumentException("Некорректное решение", e);
     }
   }
 
@@ -65,44 +66,18 @@ public class Advisor {
             ? List.of(c.single())
             : Arrays.asList(Model.values()).subList(0, c.calls());
     for (Model m : models) {
-      int used =
-          db.queryForObject(
-              "select coalesce(sum(coalesce(tokens,?)),0) from decisions where"
-                  + " at_time>=date_trunc('day',now(),'Europe/Moscow')",
-              Integer.class,
-              RESERVE);
+      int used = decisions.used(RESERVE);
       if (!c.demo() && used + RESERVE > c.dailyTokens())
         throw new IllegalStateException("Лимит токенов");
-      long key =
-          db.queryForObject(
-              "insert into decisions(portfolio,model,verdict) values(?,?,'Ошибка или нет ответа')"
-                  + " returning id",
-              Long.class,
-              id,
-              m.id);
+      long key = decisions.start(id, m.id);
       Decision d;
       if (c.demo()) {
         d =
             new Decision(
                 data.side(), symbol, "Демонстрация", 0.95, mode == Mode.CASCADE && m == Model.LITE);
-        db.update("update decisions set tokens=0 where id=?", key);
+        decisions.tokens(key, 0);
       } else {
-        String prompt =
-            "Проверь сигнал для длинной позиции. Ответ только JSON с полями action (BUY, SELL или"
-                + " HOLD), instrument (точный тикер), reason (кратко по-русски), confidence (число"
-                + " 0..1), review (нужен дополнительный анализ, boolean). "
-                + symbol
-                + " "
-                + web.json(data);
-        var response = giga.ask(m, prompt);
-        var tokens = response.required("usage").required("total_tokens");
-        if (!tokens.isIntegralNumber() || !tokens.canConvertToInt() || tokens.asInt() < 1)
-          throw new IllegalArgumentException();
-        db.update("update decisions set tokens=? where id=?", tokens.asInt(), key);
-        var choice = response.required("choices").required(0);
-        if (tokens.asInt() > RESERVE || !"stop".equals(choice.required("finish_reason").asText()))
-          throw new IllegalStateException();
-        d = parse(choice.required("message").required("content").textValue(), symbol);
+        d = requestDecision(key, m, symbol, data);
       }
       boolean unclear = d.review || d.confidence < c.confidence();
       String verdict =
@@ -111,13 +86,24 @@ public class Advisor {
             case SELL -> "Продажа";
             case HOLD -> "Ждать";
           };
-      db.update(
-          "update decisions set verdict=?,details=?::jsonb where id=?",
-          verdict + (unclear ? " (неоднозначно)" : ""),
-          web.json(d),
-          key);
+      decisions.complete(key, verdict + (unclear ? " (неоднозначно)" : ""), web.json(d));
       if (!unclear) return d.action == data.side() ? d.action : Side.HOLD;
     }
     return Side.HOLD;
+  }
+
+  private Decision requestDecision(long key, Model m, String symbol, Indicators data) {
+    String prompt =
+        "Проверь сигнал для длинной позиции. Ответ только JSON с полями action (BUY, SELL или"
+            + " HOLD), instrument (точный тикер), reason (кратко по-русски), confidence (число"
+            + " 0..1), review (нужен дополнительный анализ, boolean). "
+            + symbol
+            + " "
+            + web.json(data);
+    var response = provider.ask(m, prompt);
+    decisions.tokens(key, response.tokens());
+    if (response.tokens() > RESERVE || !response.complete())
+      throw new IllegalStateException("Незавершённый ответ модели");
+    return parse(response.text(), symbol);
   }
 }
