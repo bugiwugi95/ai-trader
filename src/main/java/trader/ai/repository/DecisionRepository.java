@@ -32,6 +32,10 @@ public class DecisionRepository {
     db.update("update decisions set tokens=? where id=?", count, key);
   }
 
+  public void reject(long key, String reason) {
+    db.update("update decisions set verdict=? where id=?", "Отклонено: " + reason, key);
+  }
+
   public void complete(long key, String verdict, String json) {
     db.update("update decisions set verdict=?,details=?::jsonb where id=?", verdict, json, key);
   }

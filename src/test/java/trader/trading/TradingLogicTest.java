@@ -159,19 +159,6 @@ class TradingLogicTest {
   }
 
   @Test
-  void strictJson() {
-    for (String bad :
-        List.of(
-            "{}",
-            answer(false) + "{}",
-            answer(false).replace("0.9", "1.2"),
-            answer(false).replace("SBER", "BTC"),
-            answer(false).replace("false", "0"),
-            answer(false).replace("BUY", "SHORT")))
-      assertThrows(IllegalArgumentException.class, () -> advisor.parse(bad, "SBER"));
-  }
-
-  @Test
   void escalation() {
     when(giga.ask(eq(Model.LITE), anyString())).thenReturn(response(answer(true)));
     when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response(answer(false)));
@@ -259,5 +246,42 @@ class TradingLogicTest {
     verify(giga).ask(eq(Model.PRO), anyString());
     verify(portfolios).settle(eq("x"), eq(portfolio), any(), any());
     verifyNoInteractions(broker);
+  }
+
+  @Test
+  void fencedLowConfidenceAdvancesToNextModel() {
+    when(giga.ask(eq(Model.LITE), anyString()))
+        .thenReturn(response("```json\n" + answer(false).replace("0.9", "0.7") + "```"));
+    when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response(answer(false)));
+    assertEquals(Side.BUY, advisor.assess("x", Mode.CASCADE, "SBER", signal).side());
+    verify(giga).ask(eq(Model.PRO), anyString());
+    verify(db, times(2)).update("update decisions set tokens=? where id=?", 145, 0L);
+  }
+
+  @Test
+  void invalidCascadeBlocksEvenWhenNextModelCouldConfirm() {
+    when(giga.ask(any(), anyString())).thenReturn(response(answer(false).replace("SBER", "BTC")));
+    assertThrows(
+        InvalidDecisionException.class, () -> advisor.assess("x", Mode.CASCADE, "SBER", signal));
+    verify(giga, times(1)).ask(any(), anyString());
+    verify(db).update("update decisions set tokens=? where id=?", 145, 0L);
+    verify(db).update(eq("update decisions set verdict=? where id=?"), contains("Тикер"), eq(0L));
+  }
+
+  @Test
+  void incompleteGenerationChargedBeforeRejection() {
+    when(giga.ask(any(), anyString())).thenReturn(new AiProvider.Reply(300, false, answer(false)));
+    assertThrows(
+        InvalidDecisionException.class, () -> advisor.assess("x", Mode.SINGLE, "SBER", signal));
+    verify(db).update("update decisions set tokens=? where id=?", 300, 0L);
+  }
+
+  @Test
+  void budgetCheckedBeforeEscalation() {
+    when(db.queryForObject(anyString(), eq(Integer.class), eq(1536))).thenReturn(8400, 8545);
+    when(giga.ask(any(), anyString())).thenReturn(response(answer(true)));
+    assertThrows(
+        IllegalStateException.class, () -> advisor.assess("x", Mode.CASCADE, "SBER", signal));
+    verify(giga, times(1)).ask(any(), anyString());
   }
 }

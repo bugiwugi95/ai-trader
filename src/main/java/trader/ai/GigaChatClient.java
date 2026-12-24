@@ -1,5 +1,6 @@
 package trader.ai;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import java.util.*;
 import org.springframework.stereotype.Component;
 import trader.client.JsonHttpClient;
@@ -61,18 +62,23 @@ public class GigaChatClient implements AiProvider {
                   false),
               "Authorization",
               "Bearer " + token);
-      var usage = response.required("usage").required("total_tokens");
-      if (!usage.isIntegralNumber() || !usage.canConvertToInt() || usage.asInt() < 1)
-        throw new IllegalArgumentException("Нет данных о расходе токенов");
-      var choice = response.path("choices").path(0);
-      return new Reply(
-          usage.asInt(),
-          "stop".equals(choice.path("finish_reason").asText()),
-          choice.path("message").path("content").textValue());
+      return decode(response);
     } catch (RuntimeException e) {
       expires = 0;
       throw e;
     }
+  }
+
+  static Reply decode(JsonNode response) {
+    if (response == null) throw new InvalidDecisionException("Пустой ответ API, сохранён резерв");
+    var usage = response.path("usage").path("total_tokens");
+    if (!usage.isIntegralNumber() || !usage.canConvertToInt() || usage.asInt() < 1)
+      throw new InvalidDecisionException("Нет корректного usage.total_tokens, сохранён резерв");
+    var choice = response.path("choices").path(0);
+    return new Reply(
+        usage.asInt(),
+        "stop".equals(choice.path("finish_reason").asText()),
+        choice.path("message").path("content").textValue());
   }
 
   @jakarta.annotation.PostConstruct

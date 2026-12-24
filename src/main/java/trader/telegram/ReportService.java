@@ -2,6 +2,8 @@ package trader.telegram;
 
 import java.util.*;
 import org.springframework.stereotype.Service;
+import trader.ai.AiDecisionService;
+import trader.ai.repository.DecisionRepository;
 import trader.config.TradingProperties;
 import trader.portfolio.*;
 import trader.portfolio.repository.ReportRepository;
@@ -14,7 +16,8 @@ record ReportService(
     PortfolioRepository portfolios,
     ReportRepository queries,
     CycleRepository cycles,
-    TradingScheduler scheduler) {
+    TradingScheduler scheduler,
+    DecisionRepository decisions) {
   boolean notificationsEnabled() {
     return cycles.notificationsEnabled();
   }
@@ -25,7 +28,10 @@ record ReportService(
 
   String answer(String command) {
     String prefix =
-        properties.demo() ? "ДЕМО · синтетические данные\n" : "Эксперимент · без реальных заявок\n";
+        properties.demo()
+            ? "ДЕМО · синтетические данные\n"
+            : String.join(", ", new TreeSet<>(properties.experiments()))
+                + " · без реальных заявок\n";
     return prefix
         + switch (command) {
           case "/stop", "/run", "/status" -> status();
@@ -39,9 +45,13 @@ record ReportService(
           case "/models" -> rows(queries.models());
           case "/tokens" ->
               rows(queries.tokens())
-                  + "\nЛимит в день "
+                  + "\nОбщий расход за день с резервами: "
+                  + decisions.used(AiDecisionService.RESERVE)
+                  + " / "
                   + properties.dailyTokens()
-                  + ". Резерв без данных — 1536 за вызов.";
+                  + ". Резерв без данных — "
+                  + AiDecisionService.RESERVE
+                  + " за вызов.";
           case "/settings", "/summaries_on", "/summaries_off" ->
               "Сводки: "
                   + (notificationsEnabled() ? "включены" : "отключены")

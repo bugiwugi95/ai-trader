@@ -5,8 +5,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.*;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Repository;
 import trader.client.JsonWriter;
+import trader.config.TradingProperties;
 import trader.trading.CycleReport;
 
 @Repository
@@ -14,7 +16,10 @@ public class CycleRepository {
   private final JdbcTemplate db;
   private final ObjectMapper mapper;
 
-  public CycleRepository(JdbcTemplate db, ObjectMapper mapper) {
+  private final TradingProperties properties;
+
+  public CycleRepository(JdbcTemplate db, ObjectMapper mapper, TradingProperties properties) {
+    this.properties = properties;
     this.db = db;
     this.mapper = mapper;
   }
@@ -31,8 +36,18 @@ public class CycleRepository {
   public Optional<CycleReport> latest() {
     return db
         .query(
-            "select started_at,next_at,results,has_errors from trading_cycles order by id desc"
-                + " limit 1",
+            """
+            select c.started_at, c.next_at, filtered.results, filtered.has_errors
+            from trading_cycles c
+            cross join lateral (
+              select jsonb_agg(entry order by position) as results,
+                     bool_or((entry->>'error')::boolean) as has_errors
+              from jsonb_array_elements(c.results) with ordinality as items(entry, position)
+              where split_part(entry->>'portfolio', ' ', 1) = any(?)
+            ) filtered
+            where filtered.results is not null
+            order by c.id desc limit 1
+            """,
             (rs, i) -> {
               var next = rs.getTimestamp(2);
               try {
@@ -45,7 +60,8 @@ public class CycleRepository {
               } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
                 throw new SQLException("Ошибка чтения анализа", e);
               }
-            })
+            },
+            new SqlArrayValue("text", properties.experiments().toArray()))
         .stream()
         .findFirst();
   }
