@@ -22,3 +22,7 @@ create table trading_cycles (
   results jsonb not null,
   has_errors boolean not null
 );
+
+--changeset trader:4
+alter table trading_cycles add column finished_at timestamptz;
+alter table trading_cycles alter column finished_at set default clock_timestamp();

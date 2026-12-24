@@ -66,18 +66,19 @@ public class TradingEngine {
       try {
         snapshot = marketData.read(market);
         var data = snapshot.data();
-        log.info(
-            "event=technical_analysis market={} candle={} price={} rsi={} ema_fast={} ema_slow={}"
-                + " macd={} signal_line={} side={}",
-            market,
-            snapshot.time(),
-            data.price(),
-            data.rsi(),
-            data.fast(),
-            data.slow(),
-            data.macd(),
-            data.signal(),
-            data.side());
+        if (data != null)
+          log.info(
+              "event=technical_analysis market={} candle={} price={} rsi={} ema_fast={} ema_slow={}"
+                  + " macd={} signal_line={} side={}",
+              market,
+              snapshot.time(),
+              data.price(),
+              data.rsi(),
+              data.fast(),
+              data.slow(),
+              data.macd(),
+              data.signal(),
+              data.side());
       } catch (RuntimeException e) {
         log.warn("event=quotes_failed market={} error={}", market, e.getClass().getSimpleName());
       }
@@ -120,8 +121,19 @@ public class TradingEngine {
           "Анализ невозможен",
           Balance.of(portfolio),
           true);
+    if (snapshot.data() == null)
+      return new Result(
+          id,
+          market.symbol(),
+          market.currency(),
+          null,
+          null,
+          null,
+          "Нет свежих котировок",
+          snapshot.closed() ? "Рынок закрыт" : "Нет новой свечи",
+          Balance.of(portfolio),
+          false);
     var data = snapshot.data();
-
     if (portfolio.candle() >= snapshot.time()) {
       return previousResult(id, market, snapshot, portfolio);
     }
@@ -147,7 +159,11 @@ public class TradingEngine {
           snapshot.time(),
           data,
           null,
-          e instanceof InvalidDecisionException ? e.getMessage() : "Ошибка ИИ или лимит токенов",
+          e instanceof AiDecisionService.TokenLimitException
+              ? "Лимит токенов"
+              : e instanceof InvalidDecisionException
+                  ? "Некорректный ответ ИИ: " + e.getMessage()
+                  : "Ошибка API GigaChat",
           "Без подтверждения",
           Balance.of(portfolio),
           true);
@@ -176,7 +192,7 @@ public class TradingEngine {
         previous.map(Result::rationale).orElse("Нет новой свечи"),
         "Свеча уже обработана",
         Balance.of(portfolio),
-        previous.map(Result::error).orElse(false));
+        false);
   }
 
   private Result executeDecision(
@@ -191,8 +207,7 @@ public class TradingEngine {
     String outcome;
     boolean error = false;
     try {
-      outcome =
-          pending ? "Заявка на сверке" : execute(id, portfolio, market, mode, decision.side());
+      outcome = pending ? "Заявка на сверке" : execute(id, portfolio, market, mode, decision);
     } catch (RuntimeException e) {
       log.warn(
           "event=execution_failed portfolio=\"{}\" error={}", id, e.getClass().getSimpleName());
@@ -213,10 +228,17 @@ public class TradingEngine {
         error);
   }
 
-  private String execute(String id, Portfolio portfolio, Market market, Mode mode, Side side) {
+  private String execute(
+      String id,
+      Portfolio portfolio,
+      Market market,
+      Mode mode,
+      AiDecisionService.Assessment decision) {
+    Side side = decision.side();
     double quantity = risk.size(portfolio, market, side);
     if (quantity > 0 && active())
-      return orders.execute(id, portfolio, market, mode, side, quantity, properties.offlineDemo());
+      return orders.execute(
+          id, portfolio, market, mode, side, quantity, properties.offlineDemo(), decision.reason());
     portfolios.save(id, portfolio);
     if (!active()) return "Движок остановлен";
     return switch (side) {

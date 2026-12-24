@@ -34,6 +34,8 @@ public class AiDecisionService {
   public record Decision(
       Side action, String instrument, String reason, double confidence, boolean review) {}
 
+  public static final class TokenLimitException extends IllegalStateException {}
+
   public record Assessment(Side side, String reason) {}
 
   public synchronized Assessment assess(
@@ -48,7 +50,7 @@ public class AiDecisionService {
     for (Model m : models) {
       int used = decisions.used(RESERVE);
       if (!properties.demo() && (long) used + RESERVE > properties.dailyTokens())
-        throw new IllegalStateException("Лимит токенов");
+        throw new TokenLimitException();
       long key = decisions.start(id, m.id);
       Decision d;
       if (properties.demo()) {

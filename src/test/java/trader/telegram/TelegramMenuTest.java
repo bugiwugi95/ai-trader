@@ -29,8 +29,7 @@ class TelegramMenuTest {
 
   @Test
   void allCommands() {
-    for (String cmd : TelegramBot.commands)
-      assertTrue(reports.answer("/" + cmd).startsWith("ДЕМО"));
+    for (String cmd : TelegramNavigation.MENU) assertFalse(reports.answer(cmd).isBlank());
   }
 
   @Autowired TelegramCommandService commands;
@@ -73,16 +72,16 @@ class TelegramMenuTest {
     String message = reports.answer("/analysis");
     for (String text :
         List.of(
-            "Алго",
-            "GigaChat-2-Pro",
+            "Обычный алгоритм",
+            "GigaChat Pro",
             "Каскад",
-            "Нет позиции для продажи",
-            "SELL",
+            "Нет акций для продажи",
+            "Продать",
             "RSI",
             "EMA",
             "MACD",
             "Следующий анализ")) assertTrue(message.contains(text));
-    assertTrue(reports.answer("/status").contains(CycleFormatter.time(now)));
+    assertTrue(reports.answer("/status").contains(Ui.time(now)));
   }
 
   @Autowired TelegramUpdateRepository updates;
@@ -110,7 +109,7 @@ class TelegramMenuTest {
   void separateExperimentsShareOneBudget() {
     int before = decisions.used(1536);
     String demo = "ДЕМО SBER Тест";
-    String paper = "Вирт SBER Тест";
+    String paper = "Вирт SBER Другой";
     for (String id : List.of(demo, paper)) {
       portfolios.init(id, 100000);
       var order = UUID.randomUUID();
@@ -127,16 +126,16 @@ class TelegramMenuTest {
     assertEquals(
         "Отклонено: Некорректный JSON",
         db.queryForObject("select verdict from decisions where id=?", String.class, virtual));
-    for (String command : List.of("/models", "/tokens")) {
+    for (String command : List.of("/tokens")) {
       String text = reports.answer(command);
       assertTrue(text.contains("DemoOnly"));
       assertFalse(text.contains("PaperOnly"));
       assertFalse(text.contains("Diagnostic"));
     }
-    assertTrue(reports.answer("/tokens").contains((before + 1800) + " / "));
+    assertTrue(reports.answer("/tokens").contains(Ui.count(before + 1800) + " / "));
     String trades = reports.answer("/trades");
-    assertTrue(trades.contains(demo));
-    assertFalse(trades.contains(paper));
+    assertTrue(trades.contains("Тест"));
+    assertFalse(trades.contains("Другой"));
     db.update(
         "insert into orders values(?,?,?,?,?,'PENDING',now())",
         UUID.randomUUID(),
@@ -170,5 +169,33 @@ class TelegramMenuTest {
     assertEquals(List.of(demo), latest.results());
     assertFalse(latest.hasErrors());
     assertFalse(reports.answer("/analysis").contains("paper-error"));
+  }
+
+  @Test
+  void onlyCallsFromCurrentCycleAppear() {
+    var name = "ДЕМО SBER Каскад";
+    portfolios.init(name, 100000);
+    var start = Instant.now().minusMillis(150);
+    long key = decisions.start(name, "GigaChat-2");
+    decisions.tokens(key, 264);
+    db.update(
+        "update decisions set at_time=? where id=?",
+        java.sql.Timestamp.from(start.plusMillis(50)),
+        key);
+    long stale = decisions.start(name, "GigaChat-2-Pro");
+    db.update(
+        "update decisions set at_time=? where id=?",
+        java.sql.Timestamp.from(start.minusSeconds(1)),
+        stale);
+    var result =
+        new CycleReport.Result(
+            name, "SBER", "₽", 1L, null, Side.HOLD, "Демонстрация", "Ожидание", null, false);
+    cycles.save(new CycleReport(start, start.plusSeconds(900), List.of(result), false));
+    assertTrue(reports.answer("/tokens").contains("Последний цикл: 264"));
+    assertTrue(reports.answer("/models").contains("GigaChat Lite"));
+    assertFalse(reports.answer("/models").contains("GigaChat Pro"));
+    cycles.save(new CycleReport(Instant.now(), null, List.of(result), false));
+    assertTrue(reports.answer("/models").contains("GigaChat Lite"));
+    assertTrue(reports.answer("/tokens").contains("Последний цикл: 0"));
   }
 }

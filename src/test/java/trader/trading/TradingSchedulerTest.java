@@ -83,4 +83,28 @@ class TradingSchedulerTest {
     assertEquals("Ошибка отправки сводки", scheduler.failure());
     assertNotNull(scheduler.next());
   }
+
+  @Test
+  void duplicateMarketWaitIsSavedButNotSent() {
+    var waiting =
+        new CycleReport.Result(
+            "Вирт SBER Алго",
+            "SBER",
+            "₽",
+            null,
+            null,
+            null,
+            "Нет свежих котировок",
+            "Рынок закрыт",
+            null,
+            false);
+    var last = new CycleReport(Instant.now(), null, List.of(waiting), false);
+    when(engine.analyze()).thenReturn(last.results());
+    when(history.notificationsEnabled()).thenReturn(true);
+    when(history.latest()).thenReturn(Optional.of(last));
+    scheduler.start();
+    jobs.getFirst().run();
+    verify(history).save(any());
+    verifyNoInteractions(notifier);
+  }
 }
