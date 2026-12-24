@@ -46,12 +46,17 @@ public class TelegramBot {
     "Остановить"
   };
 
-  private Object keyboard() {
+  private Object keyboard(String command) {
     var rows = new ArrayList<List<Map<String, String>>>();
     for (int i = 0; i < commands.length; i++) {
       if (i % 2 == 0) rows.add(new ArrayList<>());
       rows.getLast().add(Map.of("text", labels[i], "callback_data", "/" + commands[i]));
     }
+    if (command.equals("/settings") || command.startsWith("/summaries_"))
+      rows.add(
+          List.of(
+              Map.of("text", "Включить сводки", "callback_data", "/summaries_on"),
+              Map.of("text", "Отключить сводки", "callback_data", "/summaries_off")));
     return Map.of("inline_keyboard", rows);
   }
 
@@ -99,11 +104,17 @@ public class TelegramBot {
       }
     api.call(
         "sendMessage",
-        Map.of("chat_id", api.owner, "text", reports.answer(command), "reply_markup", keyboard()));
+        Map.of(
+            "chat_id",
+            api.owner,
+            "text",
+            reports.answer(command),
+            "reply_markup",
+            keyboard(command)));
   }
 
   @Scheduled(cron = "0 55 23 * * *", zone = "Europe/Moscow")
   public void daily() {
-    api.send(reports.answer("/report"));
+    if (reports.notificationsEnabled()) api.send(reports.answer("/report"));
   }
 }

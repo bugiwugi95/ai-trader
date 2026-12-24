@@ -1,14 +1,29 @@
 package trader.telegram;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
+import trader.ai.repository.DecisionRepository;
+import trader.config.TradingProperties.Side;
+import trader.market.TechnicalIndicators;
+import trader.portfolio.PortfolioRepository;
+import trader.telegram.repository.TelegramUpdateRepository;
+import trader.trading.CycleReport;
+import trader.trading.TradingScheduler;
+import trader.trading.repository.CycleRepository;
 
 @SpringBootTest(properties = "spring.datasource.url=${TEST_DB_URL}")
 @EnabledIfEnvironmentVariable(named = "TEST_DB_URL", matches = "jdbc:postgresql:.*")
+@Transactional
 class TelegramMenuTest {
   @Autowired ReportService reports;
 
@@ -16,5 +31,144 @@ class TelegramMenuTest {
   void allCommands() {
     for (String cmd : TelegramBot.commands)
       assertTrue(reports.answer("/" + cmd).startsWith("ДЕМО"));
+  }
+
+  @Autowired TelegramCommandService commands;
+  @Autowired CycleRepository cycles;
+
+  @Test
+  void settingsRespectAuthorizationAndDuplicateUpdates() {
+    long next = commands.offset() + 1;
+    assertFalse(commands.accept(next, false, "/summaries_off"));
+    assertTrue(cycles.notificationsEnabled());
+    assertTrue(commands.accept(next + 1, true, "/summaries_off"));
+    assertFalse(commands.accept(next + 1, true, "/summaries_on"));
+    assertFalse(cycles.notificationsEnabled());
+    assertTrue(reports.answer("/settings").contains("отключены"));
+    assertTrue(commands.accept(next + 2, true, "/summaries_on"));
+    assertTrue(cycles.notificationsEnabled());
+  }
+
+  @Test
+  void showsAllStrategiesWithoutOrders() {
+    var indicators = new TechnicalIndicators(281, 40, 290, 295, -5, -2, Side.SELL);
+    var results =
+        List.of("Алго", "GigaChat-2-Pro", "Каскад").stream()
+            .map(
+                name ->
+                    new CycleReport.Result(
+                        "ДЕМО SBER " + name,
+                        "SBER",
+                        "₽",
+                        1L,
+                        indicators,
+                        Side.SELL,
+                        "Сигнал подтверждён",
+                        "Нет позиции для продажи",
+                        null,
+                        false))
+            .toList();
+    var now = Instant.now();
+    cycles.save(new CycleReport(now, now.plusSeconds(900), results, false));
+    String message = reports.answer("/analysis");
+    for (String text :
+        List.of(
+            "Алго",
+            "GigaChat-2-Pro",
+            "Каскад",
+            "Нет позиции для продажи",
+            "SELL",
+            "RSI",
+            "EMA",
+            "MACD",
+            "Следующий анализ")) assertTrue(message.contains(text));
+    assertTrue(reports.answer("/status").contains(CycleFormatter.time(now)));
+  }
+
+  @Autowired TelegramUpdateRepository updates;
+
+  @Test
+  void runButtonSchedulesOncePerAuthorizedUpdate() {
+    var scheduler = mock(TradingScheduler.class);
+    var handler = new TelegramCommandService(updates, scheduler);
+    long next = handler.offset() + 1;
+    assertFalse(handler.accept(next, false, "/run"));
+    verifyNoInteractions(scheduler);
+    assertTrue(handler.accept(next + 1, true, "/run"));
+    assertFalse(handler.accept(next + 1, true, "/run"));
+    verify(scheduler).start();
+    assertTrue(handler.accept(next + 2, true, "/stop"));
+    verify(scheduler).stop();
+    verifyNoMoreInteractions(scheduler);
+  }
+
+  @Autowired JdbcTemplate db;
+  @Autowired DecisionRepository decisions;
+  @Autowired PortfolioRepository portfolios;
+
+  @Test
+  void separateExperimentsShareOneBudget() {
+    int before = decisions.used(1536);
+    String demo = "ДЕМО SBER Тест";
+    String paper = "Вирт SBER Тест";
+    for (String id : List.of(demo, paper)) {
+      portfolios.init(id, 100000);
+      var order = UUID.randomUUID();
+      db.update("insert into orders values(?,?,?,?,?,'FILLED',now())", order, id, 1, "BUY", 10);
+      db.update("insert into trades values(?,now(),?,?,?)", order, 10, 300, 3);
+    }
+    long virtual = decisions.start(paper, "PaperOnly");
+    decisions.tokens(virtual, 264);
+    decisions.reject(virtual, "Некорректный JSON");
+    long synthetic = decisions.start(demo, "DemoOnly");
+    decisions.tokens(synthetic, 0);
+    decisions.start(null, "Diagnostic");
+    assertEquals(before + 264 + 1536, decisions.used(1536));
+    assertEquals(
+        "Отклонено: Некорректный JSON",
+        db.queryForObject("select verdict from decisions where id=?", String.class, virtual));
+    for (String command : List.of("/models", "/tokens")) {
+      String text = reports.answer(command);
+      assertTrue(text.contains("DemoOnly"));
+      assertFalse(text.contains("PaperOnly"));
+      assertFalse(text.contains("Diagnostic"));
+    }
+    assertTrue(reports.answer("/tokens").contains((before + 1800) + " / "));
+    String trades = reports.answer("/trades");
+    assertTrue(trades.contains(demo));
+    assertFalse(trades.contains(paper));
+    db.update(
+        "insert into orders values(?,?,?,?,?,'PENDING',now())",
+        UUID.randomUUID(),
+        paper,
+        2,
+        "SELL",
+        10);
+    assertTrue(reports.answer("/status").contains("сверке: 0"));
+  }
+
+  @Test
+  void latestIgnoresOtherExperimentIncludingItsErrors() {
+    var demo =
+        new CycleReport.Result(
+            "ДЕМО SBER Алго",
+            "SBER",
+            "₽",
+            1L,
+            null,
+            Side.HOLD,
+            "demo-result",
+            "Ожидание",
+            null,
+            false);
+    var paper =
+        new CycleReport.Result(
+            "Вирт SBER Алго", "SBER", "₽", 2L, null, null, "paper-error", "Ошибка", null, true);
+    cycles.save(new CycleReport(Instant.now(), null, List.of(paper, demo), true));
+    cycles.save(new CycleReport(Instant.now(), null, List.of(paper), true));
+    var latest = cycles.latest().orElseThrow();
+    assertEquals(List.of(demo), latest.results());
+    assertFalse(latest.hasErrors());
+    assertFalse(reports.answer("/analysis").contains("paper-error"));
   }
 }

@@ -17,10 +17,12 @@ public class TelegramUpdateRepository {
   }
 
   @Transactional
-  public boolean accept(long next, Boolean running) {
+  public boolean accept(long next, Boolean running, Boolean notifications) {
     if (db.update("update settings set next_update=? where next_update<?", next, next) == 0)
       return false;
     if (running != null) db.update("update settings set running=?", running);
+    if (notifications != null)
+      db.update("update settings set cycle_notifications=?", notifications);
     return true;
   }
 }

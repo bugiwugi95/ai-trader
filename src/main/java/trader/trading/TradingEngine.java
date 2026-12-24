@@ -3,16 +3,19 @@ package trader.trading;
 import jakarta.annotation.PostConstruct;
 import java.time.*;
 import java.util.*;
-import org.slf4j.LoggerFactory;
+import org.slf4j.*;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import trader.ai.AiDecisionService;
-import trader.broker.*;
-import trader.config.*;
+import trader.ai.InvalidDecisionException;
+import trader.config.TradingProperties;
 import trader.config.TradingProperties.*;
 import trader.market.MarketDataService;
+import trader.market.MarketDataService.MarketSnapshot;
 import trader.portfolio.*;
 import trader.risk.RiskService;
+import trader.trading.CycleReport.*;
+import trader.trading.repository.CycleRepository;
 
 @Service
 public class TradingEngine {
@@ -22,7 +25,7 @@ public class TradingEngine {
   private final MarketDataService marketData;
   private final OrderService orders;
   private final AiDecisionService advisor;
-  private final TradingNotifier notifier;
+  private final CycleRepository history;
 
   public TradingEngine(
       TradingProperties properties,
@@ -31,94 +34,197 @@ public class TradingEngine {
       MarketDataService marketData,
       OrderService orders,
       AiDecisionService advisor,
-      TradingNotifier notifier) {
+      CycleRepository history) {
     this.properties = properties;
     this.portfolios = portfolios;
     this.risk = risk;
     this.marketData = marketData;
     this.orders = orders;
     this.advisor = advisor;
-    this.notifier = notifier;
+    this.history = history;
   }
+
+  private static final Logger log = LoggerFactory.getLogger(TradingEngine.class);
 
   @PostConstruct
   void init() {
     portfolios.configure(properties);
-    for (var m : properties.markets())
+    for (var market : properties.markets())
       for (var mode : properties.modes())
-        portfolios.init(properties.id(m, mode), m == Market.STOCK ? 100000 : properties.usdt());
+        portfolios.init(
+            properties.id(market, mode), market == Market.STOCK ? 100000 : properties.usdt());
   }
 
-  private boolean active() {
-    return offline() || portfolios.running();
+  public boolean active() {
+    return properties.offlineDemo() || portfolios.running();
   }
 
-  private boolean offline() {
-    return properties.offlineDemo();
-  }
-
-  @Scheduled(
-      fixedDelayString = "${agent.minutes}",
-      timeUnit = java.util.concurrent.TimeUnit.MINUTES)
-  public synchronized void cycle() {
-    if (!active()) return;
-    for (Market market : properties.markets()) {
-      MarketDataService.MarketSnapshot snapshot;
+  synchronized List<Result> analyze() {
+    var results = new ArrayList<Result>();
+    for (var market : properties.markets()) {
+      MarketSnapshot snapshot = null;
       try {
         snapshot = marketData.read(market);
-      } catch (Exception e) {
-        LoggerFactory.getLogger(TradingEngine.class)
-            .warn("Ошибка цикла {} ({})", market, e.getClass().getSimpleName());
-        notifier.marketUnavailable(market.symbol());
-        continue;
+        var data = snapshot.data();
+        log.info(
+            "event=technical_analysis market={} candle={} price={} rsi={} ema_fast={} ema_slow={}"
+                + " macd={} signal_line={} side={}",
+            market,
+            snapshot.time(),
+            data.price(),
+            data.rsi(),
+            data.fast(),
+            data.slow(),
+            data.macd(),
+            data.signal(),
+            data.side());
+      } catch (RuntimeException e) {
+        log.warn("event=quotes_failed market={} error={}", market, e.getClass().getSimpleName());
       }
-      for (Mode mode : properties.modes()) {
+      for (var mode : properties.modes()) {
         String id = properties.id(market, mode);
         try {
-          step(id, market, mode, snapshot);
-        } catch (Exception e) {
-          LoggerFactory.getLogger(TradingEngine.class)
-              .warn("Ошибка цикла {} ({})", market, e.getClass().getSimpleName());
-          notifier.analysisFailed(id);
+          results.add(step(id, market, mode, snapshot));
+        } catch (RuntimeException e) {
+          log.warn(
+              "event=strategy_failed portfolio=\"{}\" error={}", id, e.getClass().getSimpleName());
+          results.add(
+              new Result(
+                  id,
+                  market.symbol(),
+                  market.currency(),
+                  snapshot == null ? null : snapshot.time(),
+                  snapshot == null ? null : snapshot.data(),
+                  null,
+                  "Ошибка обработки",
+                  "Проверьте состояние заявок",
+                  null,
+                  true));
         }
       }
     }
+    return List.copyOf(results);
   }
 
-  void step(String id, Market market, Mode mode, MarketDataService.MarketSnapshot snapshot) {
+  Result step(String id, Market market, Mode mode, MarketSnapshot snapshot) {
     Portfolio portfolio = portfolios.load(id);
-    if (portfolios.pending(id).isPresent() || portfolio.candle() >= snapshot.time() || !active())
-      return;
+    if (snapshot == null)
+      return new Result(
+          id,
+          market.symbol(),
+          market.currency(),
+          null,
+          null,
+          null,
+          "Нет свежих котировок",
+          "Анализ невозможен",
+          Balance.of(portfolio),
+          true);
     var data = snapshot.data();
+
+    if (portfolio.candle() >= snapshot.time()) {
+      return previousResult(id, market, snapshot, portfolio);
+    }
     portfolio.update(data.price(), LocalDate.now(ZoneId.of("Europe/Moscow")));
-    portfolio.recordCandle(snapshot.time());
+
+    boolean pending = portfolios.pending(id).isPresent();
+    if (!pending) portfolio.recordCandle(snapshot.time());
     String limit = risk.limit(portfolio);
-    Side side = data.side();
-    if (!limit.isEmpty()) {
-      notifier.riskLimitReached(id, limit);
-      side = Side.SELL;
+    AiDecisionService.Assessment decision;
+    try {
+      decision =
+          limit.isEmpty()
+              ? advisor.assess(id, mode, market.symbol(), data)
+              : new AiDecisionService.Assessment(Side.SELL, limit);
+    } catch (RuntimeException e) {
+      if (!pending) portfolios.save(id, portfolio);
+      log.warn(
+          "event=assessment_failed portfolio=\"{}\" error={}", id, e.getClass().getSimpleName());
+      return new Result(
+          id,
+          market.symbol(),
+          market.currency(),
+          snapshot.time(),
+          data,
+          null,
+          e instanceof InvalidDecisionException ? e.getMessage() : "Ошибка ИИ или лимит токенов",
+          "Без подтверждения",
+          Balance.of(portfolio),
+          true);
     }
-    double qty = risk.size(portfolio, market, side);
-    if (qty <= 0) {
-      if (side == Side.BUY && portfolio.qty().signum() == 0) notifier.insufficientBalance(id);
-      portfolios.save(id, portfolio);
-      return;
+    return executeDecision(id, market, mode, snapshot, portfolio, decision, pending);
+  }
+
+  private Result previousResult(
+      String id, Market market, MarketSnapshot snapshot, Portfolio portfolio) {
+    var data = snapshot.data();
+    var previous =
+        history.latest().stream()
+            .flatMap(report -> report.results().stream())
+            .filter(
+                result ->
+                    result.portfolio().equals(id)
+                        && Objects.equals(result.candle(), snapshot.time()))
+            .findFirst();
+    return new Result(
+        id,
+        market.symbol(),
+        market.currency(),
+        snapshot.time(),
+        data,
+        previous.map(Result::decision).orElse(null),
+        previous.map(Result::rationale).orElse("Нет новой свечи"),
+        "Свеча уже обработана",
+        Balance.of(portfolio),
+        previous.map(Result::error).orElse(false));
+  }
+
+  private Result executeDecision(
+      String id,
+      Market market,
+      Mode mode,
+      MarketSnapshot snapshot,
+      Portfolio portfolio,
+      AiDecisionService.Assessment decision,
+      boolean pending) {
+    var data = snapshot.data();
+    String outcome;
+    boolean error = false;
+    try {
+      outcome =
+          pending ? "Заявка на сверке" : execute(id, portfolio, market, mode, decision.side());
+    } catch (RuntimeException e) {
+      log.warn(
+          "event=execution_failed portfolio=\"{}\" error={}", id, e.getClass().getSimpleName());
+      outcome = "Ошибка исполнения, проверьте заявки";
+      error = true;
+      portfolio = portfolios.load(id);
     }
-    if (limit.isEmpty()) {
-      try {
-        side = advisor.confirm(id, mode, market.symbol(), data);
-      } catch (Exception e) {
-        LoggerFactory.getLogger(TradingEngine.class)
-            .warn("Ошибка цикла {} ({})", market, e.getClass().getSimpleName());
-        portfolios.save(id, portfolio);
-        throw e;
-      }
-    }
-    if (side == Side.HOLD || !active()) {
-      portfolios.save(id, portfolio);
-      return;
-    }
-    orders.execute(id, portfolio, market, mode, side, qty, offline());
+    return new Result(
+        id,
+        market.symbol(),
+        market.currency(),
+        snapshot.time(),
+        data,
+        decision.side(),
+        decision.reason(),
+        outcome,
+        Balance.of(portfolio),
+        error);
+  }
+
+  private String execute(String id, Portfolio portfolio, Market market, Mode mode, Side side) {
+    double quantity = risk.size(portfolio, market, side);
+    if (quantity > 0 && active())
+      return orders.execute(id, portfolio, market, mode, side, quantity, properties.offlineDemo());
+    portfolios.save(id, portfolio);
+    if (!active()) return "Движок остановлен";
+    return switch (side) {
+      case HOLD -> "Ожидание";
+      case SELL -> "Нет позиции для продажи";
+      case BUY ->
+          portfolio.qty().signum() > 0 ? "Позиция уже открыта" : "Недостаточно лимита или средств";
+    };
   }
 
   @Scheduled(fixedDelay = 30000)

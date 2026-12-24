@@ -104,10 +104,18 @@ public record TradingProperties(
     return !demo && mode == externalMode && (m == Market.STOCK ? stockSandbox : cryptoTestnet);
   }
 
+  public Set<String> experiments() {
+    var names = new HashSet<String>();
+    for (var market : markets) for (var mode : modes) names.add(experiment(market, mode));
+    return Set.copyOf(names);
+  }
+
+  private String experiment(Market m, Mode mode) {
+    return demo ? "ДЕМО" : external(m, mode) ? m == Market.STOCK ? "Песочница" : "Testnet" : "Вирт";
+  }
+
   public String id(Market m, Mode mode) {
-    return (demo
-            ? "ДЕМО"
-            : external(m, mode) ? m == Market.STOCK ? "Песочница" : "Testnet" : "Вирт")
+    return experiment(m, mode)
         + " "
         + m.symbol()
         + " "
