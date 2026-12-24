@@ -6,15 +6,14 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import trader.portfolio.*;
-import trader.telegram.repository.UpdateRepository;
 
 @Component
-public class Bot {
-  private final Notify api;
-  private final Reports reports;
-  private final UpdateRepository updates;
+public class TelegramBot {
+  private final TelegramClient api;
+  private final ReportService reports;
+  private final TelegramCommandService updates;
 
-  public Bot(Notify api, Reports reports, UpdateRepository updates) {
+  public TelegramBot(TelegramClient api, ReportService reports, TelegramCommandService updates) {
     this.api = api;
     this.reports = reports;
     this.updates = updates;
@@ -72,7 +71,7 @@ public class Bot {
                   "allowed_updates",
                   List.of("message", "callback_query")))) handle(update);
     } catch (Exception e) {
-      LoggerFactory.getLogger(Bot.class)
+      LoggerFactory.getLogger(TelegramBot.class)
           .warn("Ошибка опроса Telegram ({})", e.getClass().getSimpleName());
     }
   }
@@ -91,15 +90,7 @@ public class Bot {
     var message = event.path("message");
     boolean allowed = allowed(api.owner, button ? event : message, message);
     String command = (button ? event.path("data") : message.path("text")).asText();
-    Boolean running =
-        allowed
-            ? switch (command) {
-              case "/run" -> true;
-              case "/stop" -> false;
-              default -> null;
-            }
-            : null;
-    if (!updates.accept(next, running) || !allowed) return;
+    if (!updates.accept(next, allowed, command)) return;
     if (button)
       try {
         api.call("answerCallbackQuery", Map.of("callback_query_id", event.required("id").asText()));

@@ -3,11 +3,13 @@ package trader.market;
 import java.time.*;
 import java.util.*;
 import org.springframework.stereotype.Component;
+import trader.client.TInvestClient;
 import trader.config.*;
-import trader.config.Options.Market;
+import trader.config.TradingProperties.Market;
 
 @Component
-public record TInvestQuotes(TInvestClient client, Options c) implements MarketDataProvider {
+public record TInvestMarketDataClient(TInvestClient client, TradingProperties properties)
+    implements MarketDataProvider {
   public Market market() {
     return Market.STOCK;
   }
@@ -36,8 +38,8 @@ public record TInvestQuotes(TInvestClient client, Options c) implements MarketDa
 
   @jakarta.annotation.PostConstruct
   void validateCredentials() {
-    if (!c.demo() && c.markets().contains(Market.STOCK)) {
-      Options.secret("TINVEST_SANDBOX_TOKEN");
+    if (!properties.demo() && properties.markets().contains(Market.STOCK)) {
+      TradingProperties.secret("TINVEST_SANDBOX_TOKEN");
     }
   }
 }

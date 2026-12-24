@@ -3,8 +3,8 @@ package trader.broker;
 import java.math.*;
 import java.util.*;
 import trader.config.*;
-import trader.config.Options.*;
-import trader.portfolio.Book.Fill;
+import trader.config.TradingProperties.*;
+import trader.portfolio.Portfolio.OrderFill;
 
 public interface Broker {
   Market market();
@@ -13,5 +13,5 @@ public interface Broker {
 
   void submit(Side side, double qty, UUID key);
 
-  Optional<Fill> lookup(UUID id);
+  Optional<OrderFill> lookup(UUID id);
 }

@@ -1,4 +1,4 @@
-package trader.config;
+package trader.client;
 
 import com.fasterxml.jackson.databind.*;
 import java.net.URI;
@@ -7,36 +7,29 @@ import java.time.Duration;
 import org.springframework.stereotype.Component;
 
 @Component
-public class Web {
+public class JsonHttpClient {
   private final HttpClient client =
       HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6)).build();
   private final ObjectMapper mapper;
 
-  public Web(ObjectMapper mapper) {
+  public JsonHttpClient(ObjectMapper mapper) {
     this.mapper = mapper;
-  }
-
-  public String json(Object o) {
-    try {
-      return mapper.writeValueAsString(o);
-    } catch (Exception e) {
-      throw new IllegalArgumentException("Ошибка JSON", e);
-    }
   }
 
   public JsonNode request(String url, Object payload, String... headers) {
     try {
-      var b =
+      var requestBuilder =
           HttpRequest.newBuilder(URI.create(url))
               .timeout(Duration.ofSeconds(30))
               .header("Accept", "application/json");
-      if (headers.length > 0) b.headers(headers);
+      if (headers.length > 0) requestBuilder.headers(headers);
       if (payload != null) {
-        if (!(payload instanceof String)) b.header("Content-Type", "application/json");
-        b.POST(
-            HttpRequest.BodyPublishers.ofString(payload instanceof String s ? s : json(payload)));
+        if (!(payload instanceof String)) requestBuilder.header("Content-Type", "application/json");
+        requestBuilder.POST(
+            HttpRequest.BodyPublishers.ofString(
+                payload instanceof String s ? s : JsonWriter.write(mapper, payload)));
       }
-      var response = client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+      var response = client.send(requestBuilder.build(), HttpResponse.BodyHandlers.ofString());
       if (response.statusCode() != 200)
         throw new IllegalStateException("HTTP " + response.statusCode());
       return mapper.readTree(response.body());

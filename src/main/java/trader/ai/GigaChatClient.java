@@ -2,26 +2,27 @@ package trader.ai;
 
 import java.util.*;
 import org.springframework.stereotype.Component;
+import trader.client.JsonHttpClient;
 import trader.config.*;
-import trader.config.Options.Model;
+import trader.config.TradingProperties.Model;
 
 @Component
-public class Giga implements AiProvider {
-  private final Web web;
+public class GigaChatClient implements AiProvider {
+  private final JsonHttpClient httpClient;
   private String token;
   private long expires;
   private final Set<String> available = new HashSet<>();
 
-  private final Options c;
+  private final TradingProperties properties;
 
-  public Giga(Web web, Options c) {
-    this.c = c;
-    this.web = web;
+  public GigaChatClient(JsonHttpClient httpClient, TradingProperties properties) {
+    this.properties = properties;
+    this.httpClient = httpClient;
   }
 
   private void refresh() {
     var response =
-        web.request(
+        httpClient.request(
             "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
             "scope=GIGACHAT_API_PERS",
             "Content-Type",
@@ -29,14 +30,15 @@ public class Giga implements AiProvider {
             "RqUID",
             UUID.randomUUID().toString(),
             "Authorization",
-            "Basic " + Options.secret("GIGACHAT_AUTH_KEY"));
+            "Basic " + TradingProperties.secret("GIGACHAT_AUTH_KEY"));
     token = response.required("access_token").asText();
     long until = response.required("expires_at").asLong();
     if (token.isBlank() || until <= System.currentTimeMillis() + 60000)
       throw new IllegalStateException();
     available.clear();
     for (var model :
-        web.request("https://api.giga.chat/v1/models", null, "Authorization", "Bearer " + token)
+        httpClient
+            .request("https://api.giga.chat/v1/models", null, "Authorization", "Bearer " + token)
             .required("data")) available.add(model.required("id").asText());
     expires = until;
   }
@@ -46,7 +48,7 @@ public class Giga implements AiProvider {
       if (System.currentTimeMillis() + 60000 >= expires) refresh();
       if (!available.contains(model.id)) throw new IllegalStateException();
       var response =
-          web.request(
+          httpClient.request(
               "https://api.giga.chat/v1/chat/completions",
               Map.of(
                   "model",
@@ -75,8 +77,9 @@ public class Giga implements AiProvider {
 
   @jakarta.annotation.PostConstruct
   void validateCredentials() {
-    if (!c.demo() && c.modes().stream().anyMatch(mode -> mode != Options.Mode.ALGO)) {
-      Options.secret("GIGACHAT_AUTH_KEY");
+    if (!properties.demo()
+        && properties.modes().stream().anyMatch(mode -> mode != TradingProperties.Mode.ALGO)) {
+      TradingProperties.secret("GIGACHAT_AUTH_KEY");
     }
   }
 }

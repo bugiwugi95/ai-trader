@@ -1,23 +1,24 @@
 package trader.broker;
 
-import static trader.config.Options.secret;
+import static trader.config.TradingProperties.secret;
 
 import java.math.*;
 import java.util.*;
 import org.springframework.stereotype.Component;
+import trader.client.TInvestClient;
 import trader.config.*;
-import trader.config.Options.*;
-import trader.portfolio.Book.Fill;
+import trader.config.TradingProperties.*;
+import trader.portfolio.Portfolio.OrderFill;
 
 @Component
-public record TInvestBroker(TInvestClient quotes, Options c) implements Broker {
+public record TInvestBroker(TInvestClient client, TradingProperties properties) implements Broker {
   public Market market() {
     return Market.STOCK;
   }
 
   public void check(Side side, double qty, BigDecimal price) {
     var positions =
-        quotes.stock(
+        client.stock(
             "SandboxService/GetSandboxPositions",
             Map.of("accountId", secret("TINVEST_ACCOUNT_ID")));
     if (positions.path("limitsLoadingInProgress").asBoolean()) throw new IllegalStateException();
@@ -36,13 +37,13 @@ public record TInvestBroker(TInvestClient quotes, Options c) implements Broker {
             || rub.compareTo(
                     price
                         .multiply(BigDecimal.valueOf(qty))
-                        .multiply(BigDecimal.ONE.add(BigDecimal.valueOf(c.fee())))
-                        .multiply(BigDecimal.ONE.add(BigDecimal.valueOf(c.slippage()))))
+                        .multiply(BigDecimal.ONE.add(BigDecimal.valueOf(properties.fee())))
+                        .multiply(BigDecimal.ONE.add(BigDecimal.valueOf(properties.slippage()))))
                 < 0) throw new IllegalStateException("Проверьте баланс песочницы");
   }
 
   public void submit(Side side, double qty, UUID key) {
-    quotes.stock(
+    client.stock(
         "SandboxService/PostSandboxOrder",
         Map.of(
             "accountId",
@@ -59,9 +60,9 @@ public record TInvestBroker(TInvestClient quotes, Options c) implements Broker {
             "ORDER_TYPE_MARKET"));
   }
 
-  public Optional<Fill> lookup(UUID id) {
+  public Optional<OrderFill> lookup(UUID id) {
     var row =
-        quotes.stock(
+        client.stock(
             "SandboxService/GetSandboxOrderState",
             Map.of(
                 "accountId",
@@ -80,8 +81,8 @@ public record TInvestBroker(TInvestClient quotes, Options c) implements Broker {
     if (q == 0 && status.endsWith("FILL")) throw new IllegalStateException();
     return Optional.of(
         q == 0
-            ? new Fill(0, 0, 0)
-            : new Fill(
+            ? new OrderFill(0, 0, 0)
+            : new OrderFill(
                 q,
                 TInvestClient.money(row.required("averagePositionPrice")),
                 TInvestClient.money(row.required("executedCommission"))));
@@ -89,8 +90,10 @@ public record TInvestBroker(TInvestClient quotes, Options c) implements Broker {
 
   @jakarta.annotation.PostConstruct
   void validateCredentials() {
-    if (!c.demo() && c.markets().contains(Market.STOCK) && c.stockSandbox()) {
-      Options.secret("TINVEST_ACCOUNT_ID");
+    if (!properties.demo()
+        && properties.markets().contains(Market.STOCK)
+        && properties.stockSandbox()) {
+      TradingProperties.secret("TINVEST_ACCOUNT_ID");
     }
   }
 }

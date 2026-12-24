@@ -3,11 +3,13 @@ package trader.market;
 import java.time.*;
 import java.util.*;
 import org.springframework.stereotype.Component;
+import trader.client.JsonHttpClient;
 import trader.config.*;
-import trader.config.Options.Market;
+import trader.config.TradingProperties.Market;
 
 @Component
-public record BybitQuotes(Web web, Options c) implements MarketDataProvider {
+public record BybitMarketDataClient(JsonHttpClient httpClient, TradingProperties properties)
+    implements MarketDataProvider {
   public Market market() {
     return Market.CRYPTO;
   }
@@ -15,9 +17,9 @@ public record BybitQuotes(Web web, Options c) implements MarketDataProvider {
   public SortedMap<Long, Double> candles(Instant now) {
     var bars = new TreeMap<Long, Double>();
     long t = now.getEpochSecond();
-    String host = c.cryptoTestnet() ? "api-testnet.bybit.com" : "api.bybit.com";
+    String host = properties.cryptoTestnet() ? "api-testnet.bybit.com" : "api.bybit.com";
     var result =
-        web.request(
+        httpClient.request(
             "https://"
                 + host
                 + "/v5/market/kline?category=spot&symbol=BTCUSDT&interval=15&limit=100",

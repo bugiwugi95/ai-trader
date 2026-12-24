@@ -1,20 +1,25 @@
 package trader.broker;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static trader.config.Options.secret;
+import static trader.config.TradingProperties.secret;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.*;
 import java.util.*;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.stereotype.Component;
+import trader.client.JsonHttpClient;
+import trader.client.JsonWriter;
 import trader.config.*;
-import trader.config.Options.*;
-import trader.portfolio.Book.Fill;
+import trader.config.TradingProperties.*;
+import trader.portfolio.Portfolio.OrderFill;
 
 @Component
-public record BybitBroker(Web web, Options c) implements Broker {
+public record BybitBroker(
+    JsonHttpClient httpClient, ObjectMapper mapper, TradingProperties properties)
+    implements Broker {
   public Market market() {
     return Market.CRYPTO;
   }
@@ -35,7 +40,7 @@ public record BybitBroker(Web web, Options c) implements Broker {
       throw new IllegalStateException("Ошибка подписи Bybit", e);
     }
     var result =
-        web.request(
+        httpClient.request(
             "https://api-testnet.bybit.com/v5/order/" + path + (query.isEmpty() ? "" : "?" + query),
             body,
             "X-BAPI-API-KEY",
@@ -56,7 +61,8 @@ public record BybitBroker(Web web, Options c) implements Broker {
     bybit(
         "create",
         "",
-        web.json(
+        JsonWriter.write(
+            mapper,
             Map.of(
                 "category",
                 "spot",
@@ -76,7 +82,7 @@ public record BybitBroker(Web web, Options c) implements Broker {
                 key.toString())));
   }
 
-  public Optional<Fill> lookup(UUID id) {
+  public Optional<OrderFill> lookup(UUID id) {
     var rows =
         bybit("realtime", "category=spot&orderLinkId=" + id + "&symbol=BTCUSDT", null)
             .required("list");
@@ -89,23 +95,26 @@ public record BybitBroker(Web web, Options c) implements Broker {
     double q = Double.parseDouble(row.required("cumExecQty").asText());
     if (q == 0 && "Filled".equals(row.path("orderStatus").asText()))
       throw new IllegalStateException();
-    if (q == 0) return Optional.of(new Fill(0, 0, 0));
+    if (q == 0) return Optional.of(new OrderFill(0, 0, 0));
     var price = new BigDecimal(row.required("avgPrice").asText());
     var fees = row.required("cumFeeDetail");
     if (!fees.isObject() || fees.size() != 1) throw new IllegalStateException();
     if (fees.has("BTC")) {
       var btc = new BigDecimal(fees.get("BTC").asText());
       return Optional.of(
-          new Fill(BigDecimal.valueOf(q).subtract(btc).doubleValue(), price, btc.multiply(price)));
+          new OrderFill(
+              BigDecimal.valueOf(q).subtract(btc).doubleValue(), price, btc.multiply(price)));
     }
-    return Optional.of(new Fill(q, price, new BigDecimal(fees.required("USDT").asText())));
+    return Optional.of(new OrderFill(q, price, new BigDecimal(fees.required("USDT").asText())));
   }
 
   @jakarta.annotation.PostConstruct
   void validateCredentials() {
-    if (!c.demo() && c.markets().contains(Market.CRYPTO) && c.cryptoTestnet()) {
-      Options.secret("BYBIT_TESTNET_API_KEY");
-      Options.secret("BYBIT_TESTNET_API_SECRET");
+    if (!properties.demo()
+        && properties.markets().contains(Market.CRYPTO)
+        && properties.cryptoTestnet()) {
+      TradingProperties.secret("BYBIT_TESTNET_API_KEY");
+      TradingProperties.secret("BYBIT_TESTNET_API_SECRET");
     }
   }
 }

@@ -3,26 +3,31 @@ package trader.ai;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
 import java.util.*;
-import org.springframework.stereotype.Component;
+import org.springframework.stereotype.Service;
 import trader.ai.repository.DecisionRepository;
+import trader.client.JsonWriter;
 import trader.config.*;
-import trader.config.Options.*;
-import trader.market.Indicators;
+import trader.config.TradingProperties.*;
+import trader.market.TechnicalIndicators;
 
-@Component
-public class Advisor {
+@Service
+public class AiDecisionService {
   private final AiProvider provider;
-  private final Options c;
+  private final TradingProperties properties;
   private final DecisionRepository decisions;
-  private final Web web;
+
+  private final ObjectMapper mapper;
   private final ObjectReader reader;
 
-  public Advisor(
-      AiProvider provider, Options c, DecisionRepository decisions, Web web, ObjectMapper mapper) {
+  public AiDecisionService(
+      AiProvider provider,
+      TradingProperties properties,
+      DecisionRepository decisions,
+      ObjectMapper mapper) {
     this.provider = provider;
-    this.c = c;
+    this.properties = properties;
     this.decisions = decisions;
-    this.web = web;
+    this.mapper = mapper;
     reader =
         mapper
             .reader()
@@ -59,19 +64,19 @@ public class Advisor {
 
   private static final int RESERVE = 1536;
 
-  public synchronized Side confirm(String id, Mode mode, String symbol, Indicators data) {
+  public synchronized Side confirm(String id, Mode mode, String symbol, TechnicalIndicators data) {
     if (mode == Mode.ALGO || data.side() == Side.HOLD) return data.side();
     var models =
         mode == Mode.SINGLE
-            ? List.of(c.single())
-            : Arrays.asList(Model.values()).subList(0, c.calls());
+            ? List.of(properties.single())
+            : Arrays.asList(Model.values()).subList(0, properties.calls());
     for (Model m : models) {
       int used = decisions.used(RESERVE);
-      if (!c.demo() && used + RESERVE > c.dailyTokens())
+      if (!properties.demo() && used + RESERVE > properties.dailyTokens())
         throw new IllegalStateException("Лимит токенов");
       long key = decisions.start(id, m.id);
       Decision d;
-      if (c.demo()) {
+      if (properties.demo()) {
         d =
             new Decision(
                 data.side(), symbol, "Демонстрация", 0.95, mode == Mode.CASCADE && m == Model.LITE);
@@ -79,27 +84,28 @@ public class Advisor {
       } else {
         d = requestDecision(key, m, symbol, data);
       }
-      boolean unclear = d.review || d.confidence < c.confidence();
+      boolean unclear = d.review || d.confidence < properties.confidence();
       String verdict =
           switch (d.action) {
             case BUY -> "Покупка";
             case SELL -> "Продажа";
             case HOLD -> "Ждать";
           };
-      decisions.complete(key, verdict + (unclear ? " (неоднозначно)" : ""), web.json(d));
+      decisions.complete(
+          key, verdict + (unclear ? " (неоднозначно)" : ""), JsonWriter.write(mapper, d));
       if (!unclear) return d.action == data.side() ? d.action : Side.HOLD;
     }
     return Side.HOLD;
   }
 
-  private Decision requestDecision(long key, Model m, String symbol, Indicators data) {
+  private Decision requestDecision(long key, Model m, String symbol, TechnicalIndicators data) {
     String prompt =
         "Проверь сигнал для длинной позиции. Ответ только JSON с полями action (BUY, SELL или"
             + " HOLD), instrument (точный тикер), reason (кратко по-русски), confidence (число"
             + " 0..1), review (нужен дополнительный анализ, boolean). "
             + symbol
             + " "
-            + web.json(data);
+            + JsonWriter.write(mapper, data);
     var response = provider.ask(m, prompt);
     decisions.tokens(key, response.tokens());
     if (response.tokens() > RESERVE || !response.complete())

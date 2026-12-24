@@ -5,17 +5,17 @@ import static java.math.BigDecimal.*;
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import java.math.*;
 import java.time.LocalDate;
-import trader.config.Options.Side;
+import trader.config.TradingProperties.Side;
 
 @JsonAutoDetect(fieldVisibility = JsonAutoDetect.Visibility.ANY)
-public class Book {
+public class Portfolio {
   private BigDecimal cash, initial, qty = ZERO, entry = ZERO, mark = ZERO, peak, opening;
   private long candle = -1;
   private LocalDate day;
 
-  public Book() {}
+  public Portfolio() {}
 
-  public Book(double initial) {
+  public Portfolio(double initial) {
     cash = this.initial = peak = opening = valueOf(initial);
   }
 
@@ -72,13 +72,13 @@ public class Book {
     peak = peak.max(equity());
   }
 
-  public record Fill(double qty, BigDecimal price, BigDecimal fee) {
-    public Fill(double qty, double price, double fee) {
+  public record OrderFill(double qty, BigDecimal price, BigDecimal fee) {
+    public OrderFill(double qty, double price, double fee) {
       this(qty, valueOf(price), valueOf(fee));
     }
   }
 
-  public void apply(Side side, Fill fill) {
+  public void apply(Side side, OrderFill fill) {
     if (!Double.isFinite(fill.qty)
         || fill.qty <= 0
         || fill.price.signum() <= 0

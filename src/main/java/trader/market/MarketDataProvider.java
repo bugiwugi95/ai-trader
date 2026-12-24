@@ -1,6 +1,6 @@
 package trader.market;
 
-import trader.config.Options.Market;
+import trader.config.TradingProperties.Market;
 
 public interface MarketDataProvider {
   Market market();

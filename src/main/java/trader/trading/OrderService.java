@@ -1,49 +1,62 @@
 package trader.trading;
 
-import java.time.*;
 import java.util.*;
 import org.slf4j.LoggerFactory;
-import org.springframework.stereotype.Component;
+import org.springframework.stereotype.Service;
 import trader.broker.*;
 import trader.config.*;
-import trader.config.Options.*;
+import trader.config.TradingProperties.*;
 import trader.portfolio.*;
-import trader.portfolio.Ledger.Pending;
-import trader.telegram.Notify;
+import trader.portfolio.PortfolioRepository.PendingOrder;
 
-@Component
+@Service
 public record OrderService(
-    Options c, Ledger ledger, Notify notifyService, List<Broker> brokers, PaperBroker paper) {
+    TradingProperties properties,
+    PortfolioRepository portfolios,
+    TradingNotifier notifier,
+    List<Broker> brokers,
+    PaperTradingService paperTrading) {
   private Broker broker(Market market) {
-    return brokers.stream().filter(b -> b.market() == market).findFirst().orElseThrow();
+    return brokers.stream().filter(broker -> broker.market() == market).findFirst().orElseThrow();
   }
 
   void execute(
-      String id, Book b, Market market, Mode mode, Side side, double qty, boolean offline) {
-    if (c.external(market, mode)) broker(market).check(side, qty, b.mark());
-    var order = new Pending(UUID.randomUUID(), side, qty);
-    if (!ledger.reserve(id, b, order, offline)) return;
-    if (c.external(market, mode)) {
-      if (!ledger.running()) {
-        ledger.settle(id, b, order, new Book.Fill(0, 0, 0));
+      String id,
+      Portfolio portfolio,
+      Market market,
+      Mode mode,
+      Side side,
+      double qty,
+      boolean offline) {
+    if (properties.external(market, mode)) broker(market).check(side, qty, portfolio.mark());
+    var order = new PendingOrder(UUID.randomUUID(), side, qty);
+    if (!portfolios.reserve(id, portfolio, order, offline)) return;
+    if (properties.external(market, mode)) {
+      if (!portfolios.running()) {
+        portfolios.settle(id, portfolio, order, new Portfolio.OrderFill(0, 0, 0));
         return;
       }
       broker(market).submit(side, qty, order.key());
-    } else finish(id, b, order, paper.paper(side, qty, b.mark()));
+    } else finish(id, portfolio, order, paperTrading.execute(side, qty, portfolio.mark()));
   }
 
   public synchronized void reconcile() {
-    for (var m : c.markets())
-      for (var mode : c.modes()) {
-        String id = c.id(m, mode);
+    for (var m : properties.markets())
+      for (var mode : properties.modes()) {
+        String id = properties.id(m, mode);
         try {
-          var pending = ledger.pending(id);
+          var pending = portfolios.pending(id);
           if (pending.isEmpty()) continue;
           var order = pending.get();
-          Book b = ledger.load(id);
-          if (c.external(m, mode))
-            broker(m).lookup(order.key()).ifPresent(fill -> finish(id, b, order, fill));
-          else finish(id, b, order, paper.paper(order.side(), order.quantity(), b.mark()));
+          Portfolio portfolio = portfolios.load(id);
+          if (properties.external(m, mode))
+            broker(m).lookup(order.key()).ifPresent(fill -> finish(id, portfolio, order, fill));
+          else
+            finish(
+                id,
+                portfolio,
+                order,
+                paperTrading.execute(order.side(), order.quantity(), portfolio.mark()));
         } catch (Exception e) {
           LoggerFactory.getLogger(OrderService.class)
               .warn("{} — заявка ожидает сверки ({})", id, e.getClass().getSimpleName());
@@ -51,14 +64,9 @@ public record OrderService(
       }
   }
 
-  private void finish(String id, Book b, Pending order, Book.Fill fill) {
-    ledger.settle(id, b, order, fill);
-    notifyService.send(
-        id
-            + (fill.qty() == 0
-                ? " — заявка отменена"
-                : (order.side() == Side.BUY ? " — покупка " : " — продажа ")
-                    + ("%.8f по %.2f, комиссия %.4f")
-                        .formatted(fill.qty(), fill.price(), fill.fee())));
+  private void finish(
+      String id, Portfolio portfolio, PendingOrder order, Portfolio.OrderFill fill) {
+    portfolios.settle(id, portfolio, order, fill);
+    notifier.orderSettled(id, order.side(), fill);
   }
 }

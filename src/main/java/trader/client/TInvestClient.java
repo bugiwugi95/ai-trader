@@ -1,19 +1,18 @@
-package trader.config;
+package trader.client;
 
-import static trader.config.Options.secret;
+import static trader.config.TradingProperties.secret;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.math.BigDecimal;
-import java.time.*;
 import java.util.*;
 import org.springframework.stereotype.Component;
 
 @Component
-public record TInvestClient(Web web) {
+public record TInvestClient(JsonHttpClient httpClient) {
   public static final String FIGI = "BBG004730N88";
 
   public JsonNode stock(String method, Object body) {
-    return web.request(
+    return httpClient.request(
         "https://sandbox-invest-public-api.tbank.ru/rest/tinkoff.public.invest.api.contract.v1."
             + method,
         body,

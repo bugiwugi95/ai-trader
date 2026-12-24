@@ -1,24 +1,25 @@
 package trader.telegram;
 
 import java.util.*;
-import org.springframework.stereotype.Component;
-import trader.config.Options;
+import org.springframework.stereotype.Service;
+import trader.config.TradingProperties;
 import trader.portfolio.*;
 import trader.portfolio.repository.ReportRepository;
 
-@Component
-record Reports(Options c, Ledger ledger, ReportRepository queries) {
+@Service
+record ReportService(
+    TradingProperties properties, PortfolioRepository portfolios, ReportRepository queries) {
   private String rows(List<String> list) {
     return list.isEmpty() ? "Пока нет данных" : String.join("\n", list);
   }
 
   String answer(String command) {
     String prefix =
-        c.demo() ? "ДЕМО · синтетические данные\n" : "Эксперимент · без реальных заявок\n";
+        properties.demo() ? "ДЕМО · синтетические данные\n" : "Эксперимент · без реальных заявок\n";
     return prefix
         + switch (command) {
           case "/stop", "/run", "/status" ->
-              (ledger.running()
+              (portfolios.running()
                       ? "Запущен, анализ по расписанию"
                       : "Остановлен, позиции не закрываются")
                   + "\nЗаявок на сверке: "
@@ -30,7 +31,7 @@ record Reports(Options c, Ledger ledger, ReportRepository queries) {
           case "/tokens" ->
               rows(queries.tokens())
                   + "\nЛимит в день "
-                  + c.dailyTokens()
+                  + properties.dailyTokens()
                   + ". Резерв без данных — 1536 за вызов.";
           case "/settings" ->
               ("Интервал %d мин, RSI %d, EMA %d/%d, MACD %d\n"
@@ -38,35 +39,39 @@ record Reports(Options c, Ledger ledger, ReportRepository queries) {
                       + " %.1f%%\n"
                       + "Модель %s, каскад до %d вызовов. Изменения через конфигурацию.")
                   .formatted(
-                      c.minutes(),
-                      c.rsi(),
-                      c.fast(),
-                      c.slow(),
-                      c.signal(),
-                      100 * c.position(),
-                      100 * c.dailyLoss(),
-                      100 * c.drawdown(),
-                      100 * c.stopLoss(),
-                      100 * c.takeProfit(),
-                      c.single().id,
-                      c.calls());
+                      properties.minutes(),
+                      properties.rsi(),
+                      properties.fast(),
+                      properties.slow(),
+                      properties.signal(),
+                      100 * properties.position(),
+                      100 * properties.dailyLoss(),
+                      100 * properties.drawdown(),
+                      100 * properties.stopLoss(),
+                      100 * properties.takeProfit(),
+                      properties.single().id,
+                      properties.calls());
           default -> "AI Trader · главное меню\nВыберите действие";
         };
   }
 
   String summary(boolean report) {
     var out = new StringBuilder();
-    for (var m : c.markets())
-      for (var mode : c.modes()) {
-        String id = c.id(m, mode);
-        Book b = ledger.load(id);
-        out.append(id).append(" · %.2f %s".formatted(b.equity(), m.currency()));
+    for (var m : properties.markets())
+      for (var mode : properties.modes()) {
+        String id = properties.id(m, mode);
+        Portfolio portfolio = portfolios.load(id);
+        out.append(id).append(" · %.2f %s".formatted(portfolio.equity(), m.currency()));
         out.append(
                 report
                     ? " · с начала %+.2f%%, за день %+.2f%%, от пика %+.2f%%"
-                        .formatted(b.change(b.initial()), b.change(b.opening()), b.change(b.peak()))
+                        .formatted(
+                            portfolio.change(portfolio.initial()),
+                            portfolio.change(portfolio.opening()),
+                            portfolio.change(portfolio.peak()))
                     : " · доступно %.2f, позиция %.8f, вход %.2f, цена %.2f"
-                        .formatted(b.cash(), b.qty(), b.entry(), b.mark()))
+                        .formatted(
+                            portfolio.cash(), portfolio.qty(), portfolio.entry(), portfolio.mark()))
             .append("\n");
       }
     return out.toString();

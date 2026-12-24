@@ -5,10 +5,10 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 @Repository
-public class UpdateRepository {
+public class TelegramUpdateRepository {
   private final JdbcTemplate db;
 
-  public UpdateRepository(JdbcTemplate db) {
+  public TelegramUpdateRepository(JdbcTemplate db) {
     this.db = db;
   }
 
