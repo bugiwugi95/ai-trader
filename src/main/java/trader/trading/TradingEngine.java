@@ -7,6 +7,7 @@ import org.slf4j.*;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import trader.ai.AiDecisionService;
+import trader.ai.InvalidDecisionException;
 import trader.config.TradingProperties;
 import trader.config.TradingProperties.*;
 import trader.market.MarketDataService;
@@ -146,7 +147,7 @@ public class TradingEngine {
           snapshot.time(),
           data,
           null,
-          "Ошибка ИИ или лимит токенов",
+          e instanceof InvalidDecisionException ? e.getMessage() : "Ошибка ИИ или лимит токенов",
           "Без подтверждения",
           Balance.of(portfolio),
           true);
