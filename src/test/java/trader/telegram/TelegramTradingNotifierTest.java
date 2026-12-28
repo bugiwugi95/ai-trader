@@ -50,6 +50,17 @@ class TelegramTradingNotifierTest {
   }
 
   @Test
+  void independentReasonSurvivesAlgoHoldAndIsEscaped() {
+    var data = new TechnicalIndicators(300, 50, 300, 300, 0, 0, Side.HOLD);
+    var result = new CycleReport.Result(ID, "SBER", "₽", 1L, data, Side.BUY,
+        "GigaChat-2: <рост> & импульс", "Недостаточно лимита или средств", null, false);
+    var text = StrategyText.line(result);
+    assertTrue(text.contains("Купить"));
+    assertTrue(text.contains("&lt;рост&gt; &amp; импульс"));
+    assertTrue(text.contains("Покупка заблокирована"));
+  }
+
+  @Test
   void compactSummary() {
     var report = sample("Нет позиции для продажи", false);
     String message = CycleFormatter.summary(report, "виртуальная торговля", BigDecimal.ZERO, "528");

@@ -53,7 +53,7 @@ final class CycleFormatter {
     if (d != null) {
       out.append("\nЦена: ")
           .append(number(d.price(), 2))
-          .append(" ₽\nСигнал: ")
+          .append(" ₽\nСигнал алгоритма: ")
           .append(action(d.side()));
       out.append("\n")
           .append(

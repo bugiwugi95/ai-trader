@@ -4,13 +4,16 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import trader.ai.repository.DecisionRepository;
 import trader.config.TradingProperties.*;
 import trader.market.*;
 import trader.portfolio.*;
@@ -24,6 +27,31 @@ class TradingDatabaseTest {
   @Autowired TradingEngine engine;
   @Autowired PortfolioRepository portfolios;
   @Autowired JdbcTemplate db;
+
+  @Autowired DecisionRepository decisions;
+
+  @Test
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
+  void concurrentReservationsShareOneRemainingSlot() throws Exception {
+    String id = "budget " + java.util.UUID.randomUUID() + " Каскад";
+    portfolios.init(id, 100000);
+    var barrier = new CyclicBarrier(2);
+    Callable<Boolean> request = () -> {
+      barrier.await(5, TimeUnit.SECONDS);
+      return decisions.reserve(id, Model.LITE.id, Mode.CASCADE, 10000, 1536).isPresent();
+    };
+    try (var workers = Executors.newFixedThreadPool(2)) {
+      decisions.tokens(decisions.start(id, Model.LITE.id), 3464);
+      var first = workers.submit(request);
+      var second = workers.submit(request);
+      assertNotEquals(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
+      assertEquals(5000, decisions.usedByStrategy(1536, Mode.CASCADE));
+      assertEquals(0, decisions.usedByStrategy(1536, Mode.SINGLE));
+    } finally {
+      db.update("delete from decisions where portfolio=?", id);
+      db.update("delete from portfolios where id=?", id);
+    }
+  }
 
   @Test
   void duplicateAndStop() {

@@ -70,9 +70,11 @@ record ReportService(
               queries.usage(),
               last.map(r -> queries.calls(r.startedAt())).orElse(List.of()),
               decisions.used(AiDecisionService.RESERVE),
-              properties.dailyTokens(),
+              properties.tokenLimit(),
               AiDecisionService.RESERVE,
-              last.isPresent());
+              last.isPresent())
+              + strategyUsage(TradingProperties.Mode.SINGLE)
+              + strategyUsage(TradingProperties.Mode.CASCADE);
         }
         case "/settings", "/summaries_on", "/summaries_off" -> settings();
         default ->
@@ -85,6 +87,13 @@ record ReportService(
     } catch (DataAccessException e) {
       return "⚠️ База данных недоступна. Повторите запрос позже.";
     }
+  }
+
+  private String strategyUsage(TradingProperties.Mode mode) {
+    int used = decisions.usedByStrategy(AiDecisionService.RESERVE, mode);
+    int limit = properties.tokenLimit() / 2;
+    return "\n" + mode + ": " + count(used) + " / " + count(limit)
+        + (limit - used < AiDecisionService.RESERVE ? " · не хватает на запрос" : "");
   }
 
   private String settings() {
@@ -108,7 +117,7 @@ record ReportService(
         + "%"
         + "\n\nМодель: "
         + model(properties.single().id)
-        + "\nУверенность для подтверждения: "
+        + "\nМинимальная уверенность ИИ: "
         + number(properties.confidence() * 100, 1)
         + "%\nЗапросов в каскаде: до "
         + properties.calls()

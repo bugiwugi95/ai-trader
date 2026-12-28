@@ -16,10 +16,14 @@ final class StrategyText {
     return result.outcome().startsWith("Исполнено ");
   }
 
+  private static boolean detailed(String reason) {
+    return reason.startsWith("GigaChat-") || reason.startsWith("EMA ");
+  }
+
   static String tradeReason(String reason, Side side) {
     if (LIMITS.contains(reason))
       return "Сработала защита: " + reason.toLowerCase(java.util.Locale.ROOT);
-    if (reason.startsWith("GigaChat-")) return "Модель подтвердила сигнал";
+    if (detailed(reason)) return html(reason);
     if (reason.startsWith("Сверка")) return "Исполнение подтверждено при сверке";
     return side == Side.BUY
         ? "Выполнены условия покупки по движению цены"
@@ -52,17 +56,12 @@ final class StrategyText {
         return "Не удалось подтвердить исполнение, нужна сверка";
       return "Не удалось завершить анализ";
     }
-    return switch (r.outcome()) {
+    String explanation = detailed(r.rationale()) ? html(r.rationale()) : "";
+    if (r.outcome().equals("Ожидание")) return explanation.isEmpty() ? "Ожидание" : explanation;
+    String outcome = switch (r.outcome()) {
       case "Нет позиции для продажи" -> "Нет акций для продажи";
       case "Недостаточно лимита или средств" ->
           "Покупка заблокирована: не хватает денег или превышен лимит позиции";
-      case "Ожидание" -> {
-        if (r.indicators() != null && r.indicators().side() == Side.HOLD)
-          yield "Нет подходящего сигнала";
-        if (r.rationale().equals("Нет уверенного подтверждения ИИ"))
-          yield "Недостаточная уверенность моделей";
-        yield "Модель не подтвердила сигнал";
-      }
       case "Позиция уже открыта",
           "Рынок закрыт",
           "Заявка на сверке",
@@ -73,9 +72,10 @@ final class StrategyText {
       case "Отправлено на сверку" -> "Заявка ожидает подтверждения";
       default -> "Нет подтверждённой сделки";
     };
+    return explanation.isEmpty() ? outcome : outcome + ". " + explanation;
   }
 
   static String line(Result r) {
-    return "<b>" + strategy(r.portfolio()) + "</b>\n" + actionTaken(r) + ". " + reason(r) + ".";
+    return "<b>" + strategy(r.portfolio()) + "</b>\n" + action(r.decision()) + ". " + actionTaken(r) + ". " + reason(r) + ".";
   }
 }

@@ -140,16 +140,20 @@ public class TradingEngine {
     portfolio.update(data.price(), LocalDate.now(ZoneId.of("Europe/Moscow")));
 
     boolean pending = portfolios.pending(id).isPresent();
-    if (!pending) portfolio.recordCandle(snapshot.time());
+    if (pending)
+      return new Result(id, market.symbol(), market.currency(), snapshot.time(), data, null,
+          "Заявка на сверке", "Заявка на сверке", Balance.of(portfolio), false);
+    portfolio.recordCandle(snapshot.time());
     String limit = risk.limit(portfolio);
     AiDecisionService.Assessment decision;
     try {
       decision =
           limit.isEmpty()
-              ? advisor.assess(id, mode, market.symbol(), data)
+              ? advisor.assess(id, mode, market.symbol(), snapshot, portfolio,
+                  risk.size(portfolio, market, Side.BUY))
               : new AiDecisionService.Assessment(Side.SELL, limit);
     } catch (RuntimeException e) {
-      if (!pending) portfolios.save(id, portfolio);
+      portfolios.save(id, portfolio);
       log.warn(
           "event=assessment_failed portfolio=\"{}\" error={}", id, e.getClass().getSimpleName());
       return new Result(
@@ -164,11 +168,11 @@ public class TradingEngine {
               : e instanceof InvalidDecisionException
                   ? "Некорректный ответ ИИ: " + e.getMessage()
                   : "Ошибка API GigaChat",
-          "Без подтверждения",
+          "Нет решения ИИ",
           Balance.of(portfolio),
           true);
     }
-    return executeDecision(id, market, mode, snapshot, portfolio, decision, pending);
+    return executeDecision(id, market, mode, snapshot, portfolio, decision);
   }
 
   private Result previousResult(
@@ -201,13 +205,12 @@ public class TradingEngine {
       Mode mode,
       MarketSnapshot snapshot,
       Portfolio portfolio,
-      AiDecisionService.Assessment decision,
-      boolean pending) {
+      AiDecisionService.Assessment decision) {
     var data = snapshot.data();
     String outcome;
     boolean error = false;
     try {
-      outcome = pending ? "Заявка на сверке" : execute(id, portfolio, market, mode, decision);
+      outcome = execute(id, portfolio, market, mode, decision);
     } catch (RuntimeException e) {
       log.warn(
           "event=execution_failed portfolio=\"{}\" error={}", id, e.getClass().getSimpleName());
