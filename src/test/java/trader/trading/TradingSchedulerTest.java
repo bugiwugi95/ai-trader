@@ -17,6 +17,19 @@ class TradingSchedulerTest {
   final List<Runnable> jobs = new ArrayList<>();
   TradingScheduler scheduler;
 
+  @Test
+  void resumeRunsOnlyOneCurrentCycleWhenActive() {
+    scheduler.resume();
+    assertTrue(jobs.isEmpty());
+    when(engine.active()).thenReturn(true);
+    scheduler.resume();
+    assertEquals(1, jobs.size());
+    var before = Instant.now();
+    jobs.getFirst().run();
+    verify(engine).analyze();
+    assertEquals(2, jobs.size());
+    assertFalse(scheduler.next().isBefore(before.plusSeconds(900)));
+  }
   @BeforeEach
   void setup() {
     when(tasks.schedule(any(Runnable.class), any(Instant.class)))

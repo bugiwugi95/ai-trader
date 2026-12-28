@@ -1,7 +1,13 @@
 package trader.client;
 
 import com.fasterxml.jackson.databind.*;
+import java.io.IOException;
 import java.net.URI;
+import java.security.*;
+import java.security.cert.CertificateFactory;
+import javax.net.ssl.*;
+import org.springframework.core.env.Environment;
+import org.springframework.core.io.ClassPathResource;
 import java.net.http.*;
 import java.time.Duration;
 import org.springframework.stereotype.Component;
@@ -12,10 +18,34 @@ public class JsonHttpClient {
       HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6)).build();
   private final ObjectMapper mapper;
 
-  public JsonHttpClient(ObjectMapper mapper) {
+  private final HttpClient providerClient;
+
+  public JsonHttpClient(ObjectMapper mapper, Environment environment)
+      throws GeneralSecurityException, IOException {
     this.mapper = mapper;
+    providerClient = environment.matchesProfiles("render") ? createProviderClient() : client;
   }
 
+  private static HttpClient createProviderClient() throws GeneralSecurityException, IOException {
+    var trust = KeyStore.getInstance(KeyStore.getDefaultType());
+    trust.load(null);
+    try (var input = new ClassPathResource("russian_trusted_root_ca.crt").getInputStream()) {
+      trust.setCertificateEntry("ru-root", CertificateFactory.getInstance("X.509").generateCertificate(input));
+    }
+    var factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+    factory.init(trust);
+    var context = SSLContext.getInstance("TLS");
+    context.init(null, factory.getTrustManagers(), null);
+    return HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6)).sslContext(context).build();
+  }
+
+  HttpClient clientFor(URI uri) {
+    return switch (uri.getHost()) {
+      case "ngw.devices.sberbank.ru", "api.giga.chat", "sandbox-invest-public-api.tbank.ru" ->
+          providerClient;
+      default -> client;
+    };
+  }
   public JsonNode request(String url, Object payload, String... headers) {
     try {
       var requestBuilder =
@@ -29,7 +59,8 @@ public class JsonHttpClient {
             HttpRequest.BodyPublishers.ofString(
                 payload instanceof String s ? s : JsonWriter.write(mapper, payload)));
       }
-      var response = client.send(requestBuilder.build(), HttpResponse.BodyHandlers.ofString());
+      var request = requestBuilder.build();
+      var response = clientFor(request.uri()).send(request, HttpResponse.BodyHandlers.ofString());
       if (response.statusCode() != 200)
         throw new IllegalStateException("HTTP " + response.statusCode());
       return mapper.readTree(response.body());
