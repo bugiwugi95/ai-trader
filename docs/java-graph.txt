@@ -1,10 +1,10 @@
 trader.AiTraderApplication -> -
-trader.ai.AiDecisionService -> AiProvider, DecisionParser, DecisionRepository, JsonWriter, TechnicalIndicators, TradingProperties
+trader.ai.AiDecisionService -> AiProvider, DecisionParser, DecisionRepository, JsonWriter, Portfolio, TechnicalIndicators, TradingProperties
 trader.ai.AiProvider -> -
 trader.ai.DecisionParser -> -
 trader.ai.GigaChatClient -> AiProvider, JsonHttpClient, TradingProperties
 trader.ai.InvalidDecisionException -> -
-trader.ai.repository.DecisionRepository -> -
+trader.ai.repository.DecisionRepository -> TradingProperties
 trader.broker.Broker -> TradingProperties
 trader.broker.BybitBroker -> Broker, JsonHttpClient, JsonWriter, TradingProperties
 trader.broker.PaperTradingService -> TradingProperties
@@ -12,6 +12,7 @@ trader.broker.TInvestBroker -> Broker, TInvestClient, TradingProperties
 trader.client.JsonHttpClient -> -
 trader.client.JsonWriter -> -
 trader.client.TInvestClient -> JsonHttpClient
+trader.config.RenderHealth -> TradingProperties
 trader.config.TradingProperties -> -
 trader.market.BybitMarketDataClient -> JsonHttpClient, MarketDataProvider, TradingProperties
 trader.market.MarketDataProvider -> -
@@ -26,15 +27,15 @@ trader.telegram.AiFormatter -> CycleReport, ReportRepository, Ui
 trader.telegram.CycleFormatter -> CycleReport, TechnicalIndicators, Ui
 trader.telegram.PortfolioFormatter -> Portfolio, ReportRepository, Ui
 trader.telegram.PortfolioReportService -> CycleReport, Portfolio, PortfolioRepository, ReportRepository, TradingProperties
-trader.telegram.ReportService -> AiDecisionService, CycleRepository, DecisionRepository, Portfolio, PortfolioReportService, PortfolioRepository, ReportRepository, TradingProperties, TradingScheduler, Ui
+trader.telegram.ReportService -> CycleRepository, DecisionRepository, Portfolio, PortfolioReportService, PortfolioRepository, ReportRepository, TradingProperties, TradingScheduler, Ui
 trader.telegram.StatusFormatter -> CycleReport, Ui
 trader.telegram.StrategyText -> Ui
-trader.telegram.TelegramBot -> ReportService, TelegramClient, TelegramCommandService
+trader.telegram.TelegramBot -> PortfolioRepository, ReportService, TelegramClient, TelegramCommandService
 trader.telegram.TelegramClient -> JsonHttpClient, TelegramNavigation, TradingProperties
 trader.telegram.TelegramCommandService -> TelegramUpdateRepository, TradingScheduler
 trader.telegram.TelegramNavigation -> -
 trader.telegram.TelegramTradingNotifier -> CycleReport, PortfolioReportService, TelegramClient, TradingNotifier
-trader.telegram.Ui -> -
+trader.telegram.Ui -> TradingProperties
 trader.telegram.repository.TelegramUpdateRepository -> -
 trader.trading.CycleReport -> Portfolio, TechnicalIndicators
 trader.trading.OrderService -> Broker, PaperTradingService, Portfolio, PortfolioRepository, TradingNotifier, TradingProperties
