@@ -5,7 +5,7 @@ import static trader.telegram.Ui.*;
 import java.util.*;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
-import trader.ai.AiDecisionService;
+import trader.config.TradingProperties.*;
 import trader.ai.repository.DecisionRepository;
 import trader.config.TradingProperties;
 import trader.portfolio.*;
@@ -66,15 +66,14 @@ record ReportService(
                 .orElse("🤖 Решения ИИ\nПервого анализа ещё не было.");
         case "/tokens" -> {
           var last = cycles.latest();
+          var usage = decisions.budgets();
           yield AiFormatter.tokens(
               queries.usage(),
               last.map(r -> queries.calls(r.startedAt())).orElse(List.of()),
-              decisions.used(AiDecisionService.RESERVE),
-              properties.tokenLimit(),
-              AiDecisionService.RESERVE,
+              usage.stream().mapToLong(DecisionRepository.BudgetUsage::charged).sum(),
+              properties.totalLimit(),
               last.isPresent())
-              + strategyUsage(TradingProperties.Mode.SINGLE)
-              + strategyUsage(TradingProperties.Mode.CASCADE);
+              + budgets(usage);
         }
         case "/settings", "/summaries_on", "/summaries_off" -> settings();
         default ->
@@ -89,11 +88,22 @@ record ReportService(
     }
   }
 
-  private String strategyUsage(TradingProperties.Mode mode) {
-    int used = decisions.usedByStrategy(AiDecisionService.RESERVE, mode);
-    int limit = properties.tokenLimit() / 2;
-    return "\n" + mode + ": " + count(used) + " / " + count(limit)
-        + (limit - used < AiDecisionService.RESERVE ? " · не хватает на запрос" : "");
+  private String budgets(List<DecisionRepository.BudgetUsage> usage) {
+    var out = new StringBuilder("\nЛокальные бюджеты с резервами. Остаток аккаунта неизвестен.");
+    for (var purpose : Purpose.values()) {
+      out.append(purpose == Purpose.TRADING ? "\nТорговля" : "\nИсследования");
+      for (var model : Model.values()) {
+        var row = usage.stream().filter(u -> u.purpose() == purpose && u.model().equals(model.id))
+            .findFirst().orElse(new DecisionRepository.BudgetUsage(model.id, purpose, 0, 0));
+        long spent = row.charged();
+        long limit = properties.tokenLimit(model, purpose);
+        out.append("\n").append(model).append(" · ").append(count(spent))
+            .append(" / ").append(count(limit)).append(" · осталось ")
+            .append(count(Math.max(0, limit - spent)));
+        if (row.unknown() > 0) out.append(" · резерв ").append(count(row.unknown()));
+      }
+    }
+    return out.toString();
   }
 
   private String settings() {

@@ -12,6 +12,14 @@ public class Portfolio {
   private BigDecimal cash, initial, qty = ZERO, entry = ZERO, mark = ZERO, peak, opening;
   private long candle = -1;
   private LocalDate day;
+  @com.fasterxml.jackson.annotation.JsonIgnore long revision;
+  @com.fasterxml.jackson.annotation.JsonIgnore long generation;
+
+  public trader.config.TradingProperties.PositionSide positionSide() {
+    if (qty.signum() < 0) throw new IllegalStateException("SHORT отключён");
+    return qty.signum() == 0 ? trader.config.TradingProperties.PositionSide.FLAT
+        : trader.config.TradingProperties.PositionSide.LONG;
+  }
 
   public Portfolio() {}
 

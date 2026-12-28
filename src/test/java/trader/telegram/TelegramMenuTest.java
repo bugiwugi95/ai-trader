@@ -109,7 +109,7 @@ class TelegramMenuTest {
 
   @Test
   void separateExperimentsShareOneBudget() {
-    int before = decisions.used(1536);
+    long before = decisions.used();
     String demo = "ДЕМО SBER Тест";
     String paper = "Вирт SBER Другой";
     for (String id : List.of(demo, paper)) {
@@ -118,13 +118,13 @@ class TelegramMenuTest {
       db.update("insert into orders values(?,?,?,?,?,'FILLED',now())", order, id, 1, "BUY", 10);
       db.update("insert into trades values(?,now(),?,?,?)", order, 10, 300, 3);
     }
-    long virtual = decisions.start(paper, "PaperOnly");
+    long virtual = decisions.start(paper, "PaperOnly", null, trader.config.TradingProperties.Purpose.TRADING, 1536, null);
     decisions.tokens(virtual, 264);
     decisions.reject(virtual, "Некорректный JSON");
-    long synthetic = decisions.start(demo, "DemoOnly");
+    long synthetic = decisions.start(demo, "DemoOnly", null, trader.config.TradingProperties.Purpose.TRADING, 1536, null);
     decisions.tokens(synthetic, 0);
-    decisions.start(null, "Diagnostic");
-    assertEquals(before + 264 + 1536, decisions.used(1536));
+    decisions.start(null, "Diagnostic", null, trader.config.TradingProperties.Purpose.TRADING, 1536, null);
+    assertEquals(before + 264 + 1536, decisions.used());
     assertEquals(
         "Отклонено: Некорректный JSON",
         db.queryForObject("select verdict from decisions where id=?", String.class, virtual));
@@ -134,6 +134,8 @@ class TelegramMenuTest {
       assertFalse(text.contains("PaperOnly"));
       assertFalse(text.contains("Diagnostic"));
     }
+    assertTrue(reports.answer("/tokens").contains("Исследования"));
+    assertTrue(reports.answer("/tokens").contains("ULTRA"));
     assertTrue(reports.answer("/tokens").contains(Ui.count(before + 1800) + " / "));
     String trades = reports.answer("/trades");
     assertTrue(trades.contains("Тест"));
@@ -178,13 +180,13 @@ class TelegramMenuTest {
     var name = "ДЕМО SBER Каскад";
     portfolios.init(name, 100000);
     var start = Instant.now().minusMillis(150);
-    long key = decisions.start(name, "GigaChat-2");
+    long key = decisions.start(name, "GigaChat-2", null, trader.config.TradingProperties.Purpose.TRADING, 1536, null);
     decisions.tokens(key, 264);
     db.update(
         "update decisions set at_time=? where id=?",
         java.sql.Timestamp.from(start.plusMillis(50)),
         key);
-    long stale = decisions.start(name, "GigaChat-2-Pro");
+    long stale = decisions.start(name, "GigaChat-2-Pro", null, trader.config.TradingProperties.Purpose.TRADING, 1536, null);
     db.update(
         "update decisions set at_time=? where id=?",
         java.sql.Timestamp.from(start.minusSeconds(1)),

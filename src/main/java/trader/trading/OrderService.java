@@ -28,9 +28,13 @@ public record OrderService(
       Side side,
       double qty,
       boolean offline,
-      String reason) {
+      String reason,
+      trader.market.MarketDataService.MarketSnapshot snapshot,
+      java.time.Instant deadline) {
+    if (mode == Mode.MULTI_AGENT) throw new IllegalStateException("Режим ещё не активен");
     if (properties.external(market, mode)) broker(market).check(side, qty, portfolio.mark());
-    var order = new PendingOrder(UUID.randomUUID(), side, qty);
+    var order = new PendingOrder(UUID.randomUUID(), side, qty, snapshot.id(),
+        snapshot.data() == null ? null : java.math.BigDecimal.valueOf(snapshot.data().price()), deadline);
     if (!portfolios.reserve(id, portfolio, order, offline))
       return "Остановка или заявка уже зарегистрирована";
     if (properties.external(market, mode)) {

@@ -14,6 +14,18 @@ public record BybitMarketDataClient(JsonHttpClient httpClient, TradingProperties
     return Market.CRYPTO;
   }
 
+  public Quote quote() {
+    String host = properties.cryptoTestnet() ? "api-testnet.bybit.com" : "api.bybit.com";
+    var result = httpClient.request("https://" + host
+        + "/v5/market/tickers?category=spot&symbol=BTCUSDT", null);
+    var ticker = result.required("result").required("list").required(0);
+    if (result.required("retCode").asInt(-1) != 0
+        || !market().symbol().equals(ticker.required("symbol").asText()))
+      throw new IllegalStateException();
+    return new Quote(ticker.required("lastPrice").asDouble(),
+        Instant.ofEpochMilli(result.required("time").asLong()));
+  }
+
   public SortedMap<Long, Double> candles(Instant now) {
     var bars = new TreeMap<Long, Double>();
     long t = now.getEpochSecond();

@@ -14,6 +14,14 @@ public record TInvestMarketDataClient(TInvestClient client, TradingProperties pr
     return Market.STOCK;
   }
 
+  public Quote quote() {
+    var last = client.stock("MarketDataService/GetLastPrices",
+        Map.of("instrumentId", List.of(TInvestClient.FIGI))).required("lastPrices").required(0);
+    if (!TInvestClient.FIGI.equals(last.required("figi").asText())) throw new IllegalStateException();
+    return new Quote(TInvestClient.money(last.required("price")).doubleValue(),
+        Instant.parse(last.required("time").asText()));
+  }
+
   public SortedMap<Long, Double> candles(Instant now) {
     var bars = new TreeMap<Long, Double>();
     var result =

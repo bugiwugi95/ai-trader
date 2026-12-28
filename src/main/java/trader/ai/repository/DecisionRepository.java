@@ -4,7 +4,7 @@ import java.util.OptionalLong;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
-import trader.config.TradingProperties.Mode;
+import trader.config.TradingProperties.*;
 
 @Repository
 public class DecisionRepository {
@@ -14,46 +14,55 @@ public class DecisionRepository {
     this.db = db;
   }
 
-  public int used(int reserve) {
-    return db.queryForObject(
-        "select coalesce(sum(coalesce(tokens,?)),0) from decisions where"
-            + " at_time>=date_trunc('day',now(),'Europe/Moscow')",
-        Integer.class,
-        reserve);
+  private static final String TODAY =
+      " from decisions where at_time>=date_trunc('day',now(),'Europe/Moscow')";
+
+  public record BudgetUsage(String model, Purpose purpose, long confirmed, long unknown) {
+    public long charged() {
+      return confirmed + unknown;
+    }
   }
 
-  public int usedByStrategy(int reserve, Mode mode) {
-    // Existing portfolio IDs end in the model name for SINGLE and Каскад for CASCADE.
-    return db.queryForObject(
-        """
-        select coalesce(sum(coalesce(tokens,?)),0) from decisions
-        where at_time>=date_trunc('day',now(),'Europe/Moscow')
-          and (portfolio like '% Каскад')=?
-        """,
-        Integer.class, reserve, mode == Mode.CASCADE);
+  public java.util.List<BudgetUsage> budgets() {
+    return db.query("""
+        select model,purpose,coalesce(sum(tokens),0),
+               coalesce(sum(reserved) filter (where tokens is null),0)
+        """ + TODAY + " group by model,purpose",
+        (rs, row) -> new BudgetUsage(rs.getString(1), Purpose.valueOf(rs.getString(2)),
+            rs.getLong(3), rs.getLong(4)));
+  }
+
+  public long used() {
+    return db.queryForObject("select coalesce(sum(coalesce(tokens,reserved)),0)" + TODAY, Long.class);
+  }
+
+  public long used(String model, Purpose purpose) {
+    return db.queryForObject("select coalesce(sum(coalesce(tokens,reserved)),0)" + TODAY
+        + " and model=? and purpose=?", Long.class, model, purpose.name());
   }
 
   @Transactional
-  public OptionalLong reserve(String id, String model, Mode mode, int limit, int reserve) {
-    // Serialize the budget check and insert across JVMs. Release before calling the provider.
-    db.queryForObject("select id from settings where id=1 for update", Integer.class);
-    if ((long) used(reserve) + reserve > limit
-        || (long) usedByStrategy(reserve, mode) + reserve > limit / 2)
+  public OptionalLong reserve(String id, String model, Mode mode, Purpose purpose,
+      long total, long limit, int reserve, java.util.UUID snapshot) {
+    if (!db.queryForObject("select owner_id=? from settings where id=1 for update",
+        Boolean.class, trader.AiTraderApplication.INSTANCE)) return OptionalLong.empty();
+    if (reserve < 1 || total < reserve || limit < reserve
+        || used() > total - reserve || used(model, purpose) > limit - reserve)
       return OptionalLong.empty();
-    return OptionalLong.of(start(id, model));
+    return OptionalLong.of(start(id, model, mode, purpose, reserve, snapshot));
   }
 
-  public long start(String id, String model) {
-    return db.queryForObject(
-        "insert into decisions(portfolio,model,verdict) values(?,?,'Ошибка или нет ответа')"
-            + " returning id",
-        Long.class,
-        id,
-        model);
+  public long start(String id, String model, Mode mode, Purpose purpose, int reserve,
+      java.util.UUID snapshot) {
+    return db.queryForObject("""
+        insert into decisions(portfolio,model,mode_id,purpose,reserved,snapshot_id,verdict)
+        values(?,?,?,?,?,?,'Ошибка или нет ответа') returning id
+        """, Long.class, id, model, mode == null ? null : mode.name(), purpose.name(), reserve, snapshot);
   }
 
   public void tokens(long key, int count) {
-    db.update("update decisions set tokens=? where id=?", count, key);
+    if (count < 0 || db.update("update decisions set tokens=? where id=? and tokens is null", count, key) != 1)
+      throw new IllegalStateException("Неверное списание токенов");
   }
 
   public void reject(long key, String reason) {

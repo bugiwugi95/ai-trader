@@ -108,7 +108,7 @@ public class ReportRepository {
   public List<Usage> usage() {
     return db.query(
         """
-        select model,count(*),coalesce(sum(tokens) filter(where at_time>=date_trunc('day',now(),'Europe/Samara')),0),
+        select model,count(*),coalesce(sum(tokens) filter(where at_time>=date_trunc('day',now(),'Europe/Moscow')),0),
         coalesce(sum(tokens),0),count(*) filter(where tokens is null) from decisions where
         """
             + SCOPE

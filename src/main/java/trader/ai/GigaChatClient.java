@@ -14,10 +14,16 @@ public class GigaChatClient implements AiProvider {
   private long expires;
   private final Set<String> available = new HashSet<>();
 
-  private final TradingProperties properties;
-
+  @org.springframework.beans.factory.annotation.Autowired
   public GigaChatClient(JsonHttpClient httpClient, TradingProperties properties) {
-    this.properties = properties;
+    this(httpClient);
+    if (!properties.demo() && properties.modes().stream().anyMatch(mode ->
+        mode == TradingProperties.Mode.SINGLE || mode == TradingProperties.Mode.CASCADE)
+        && properties.trading().values().stream().anyMatch(v -> v > 0))
+      TradingProperties.secret("GIGACHAT_AUTH_KEY");
+  }
+
+  GigaChatClient(JsonHttpClient httpClient) {
     this.httpClient = httpClient;
   }
 
@@ -79,13 +85,5 @@ public class GigaChatClient implements AiProvider {
         usage.asInt(),
         "stop".equals(choice.path("finish_reason").asText()),
         choice.path("message").path("content").textValue());
-  }
-
-  @jakarta.annotation.PostConstruct
-  void validateCredentials() {
-    if (!properties.demo()
-        && properties.modes().stream().anyMatch(mode -> mode != TradingProperties.Mode.ALGO)) {
-      TradingProperties.secret("GIGACHAT_AUTH_KEY");
-    }
   }
 }

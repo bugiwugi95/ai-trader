@@ -8,11 +8,14 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class TelegramBot {
+  private final trader.portfolio.PortfolioRepository portfolios;
   private final TelegramClient api;
   private final ReportService reports;
   private final TelegramCommandService updates;
 
-  public TelegramBot(TelegramClient api, ReportService reports, TelegramCommandService updates) {
+  public TelegramBot(TelegramClient api, ReportService reports, TelegramCommandService updates,
+      trader.portfolio.PortfolioRepository portfolios) {
+    this.portfolios = portfolios;
     this.api = api;
     this.reports = reports;
     this.updates = updates;
@@ -20,7 +23,7 @@ public class TelegramBot {
 
   @Scheduled(fixedDelay = 1000)
   public void poll() {
-    if (!api.enabled()) return;
+    if (!api.enabled() || !portfolios.ownsEngine()) return;
     try {
       long offset = updates.offset();
       for (var update :
@@ -65,6 +68,6 @@ public class TelegramBot {
 
   @Scheduled(cron = "0 55 23 * * *", zone = "Europe/Samara")
   public void daily() {
-    if (reports.notificationsEnabled()) api.show(reports.answer("/report"), "/report");
+    if (api.enabled() && portfolios.ownsEngine() && reports.notificationsEnabled()) api.show(reports.answer("/report"), "/report");
   }
 }

@@ -52,14 +52,15 @@ public class TradingEngine {
     for (var market : properties.markets())
       for (var mode : properties.modes())
         portfolios.init(
-            properties.id(market, mode), market == Market.STOCK ? 100000 : properties.usdt());
+            properties.id(market, mode), market == Market.STOCK ? 100000 : properties.usdt(), mode);
   }
 
   public boolean active() {
-    return properties.offlineDemo() || portfolios.running();
+    return portfolios.ownsEngine() && (properties.offlineDemo() || portfolios.running());
   }
 
   synchronized List<Result> analyze() {
+    if (!active()) throw new IllegalStateException("Движок остановлен");
     var results = new ArrayList<Result>();
     for (var market : properties.markets()) {
       MarketSnapshot snapshot = null;
@@ -134,9 +135,27 @@ public class TradingEngine {
           Balance.of(portfolio),
           false);
     var data = snapshot.data();
-    if (portfolio.candle() >= snapshot.time()) {
+    if (mode == Mode.MULTI_AGENT)
+      return new Result(id, market.symbol(), market.currency(), snapshot.time(), data, Side.HOLD,
+          "Режим ещё не активен", "Ожидание", Balance.of(portfolio), false);
+    if (portfolio.candle() > snapshot.time()) {
       return previousResult(id, market, snapshot, portfolio);
     }
+    if (portfolio.candle() == snapshot.time()) {
+      if (portfolio.positionSide() == PositionSide.LONG && portfolios.pending(id).isEmpty()) {
+        var protection = protect(id, market, mode, portfolio, snapshot);
+        if (protection != null) return protection;
+      }
+      return previousResult(id, market, snapshot, portfolio);
+    }
+    Instant expires = snapshot.captured().plusSeconds(120);
+    if (!properties.demo()) {
+      Instant candleEnd = Instant.ofEpochSecond(snapshot.time() + 1800);
+      if (candleEnd.isBefore(expires)) expires = candleEnd;
+    }
+    if (!Instant.now().isBefore(expires))
+      return new Result(id, market.symbol(), market.currency(), snapshot.time(), data,
+          Side.HOLD, "Снимок устарел", "Ожидание", Balance.of(portfolio), true);
     portfolio.update(data.price(), LocalDate.now(ZoneId.of("Europe/Moscow")));
 
     boolean pending = portfolios.pending(id).isPresent();
@@ -144,6 +163,7 @@ public class TradingEngine {
       return new Result(id, market.symbol(), market.currency(), snapshot.time(), data, null,
           "Заявка на сверке", "Заявка на сверке", Balance.of(portfolio), false);
     portfolio.recordCandle(snapshot.time());
+    portfolios.claim(id, portfolio, properties.offlineDemo());
     String limit = risk.limit(portfolio);
     AiDecisionService.Assessment decision;
     try {
@@ -153,7 +173,6 @@ public class TradingEngine {
                   risk.size(portfolio, market, Side.BUY))
               : new AiDecisionService.Assessment(Side.SELL, limit);
     } catch (RuntimeException e) {
-      portfolios.save(id, portfolio);
       log.warn(
           "event=assessment_failed portfolio=\"{}\" error={}", id, e.getClass().getSimpleName());
       return new Result(
@@ -172,7 +191,22 @@ public class TradingEngine {
           Balance.of(portfolio),
           true);
     }
-    return executeDecision(id, market, mode, snapshot, portfolio, decision);
+    if (decision.side() == Side.HOLD)
+      return executeDecision(id, market, mode, snapshot, portfolio, decision, snapshot.captured());
+    var quote = marketData.quote(market, snapshot);
+    Instant deadline = quote.expires();
+    portfolio.update(quote.price(), LocalDate.now(ZoneId.of("Europe/Moscow")));
+    String protection = risk.limit(portfolio);
+    if (!protection.isEmpty())
+      decision = new AiDecisionService.Assessment(Side.SELL, protection);
+    else {
+      if (!limit.isEmpty()) decision = new AiDecisionService.Assessment(Side.HOLD, "Лимит снят");
+      if (expires.isBefore(deadline)) deadline = expires;
+      if (!Instant.now().isBefore(deadline))
+        return new Result(id, market.symbol(), market.currency(), snapshot.time(), data,
+            Side.HOLD, "Решение устарело", "Ожидание", Balance.of(portfolios.load(id)), true);
+    }
+    return executeDecision(id, market, mode, snapshot, portfolio, decision, deadline);
   }
 
   private Result previousResult(
@@ -205,12 +239,13 @@ public class TradingEngine {
       Mode mode,
       MarketSnapshot snapshot,
       Portfolio portfolio,
-      AiDecisionService.Assessment decision) {
+      AiDecisionService.Assessment decision, Instant deadline) {
     var data = snapshot.data();
     String outcome;
     boolean error = false;
     try {
-      outcome = execute(id, portfolio, market, mode, decision);
+      outcome = execute(id, portfolio, market, mode, decision, snapshot, deadline);
+      portfolio = portfolios.load(id);
     } catch (RuntimeException e) {
       log.warn(
           "event=execution_failed portfolio=\"{}\" error={}", id, e.getClass().getSimpleName());
@@ -236,13 +271,12 @@ public class TradingEngine {
       Portfolio portfolio,
       Market market,
       Mode mode,
-      AiDecisionService.Assessment decision) {
+      AiDecisionService.Assessment decision, MarketSnapshot snapshot, Instant deadline) {
     Side side = decision.side();
     double quantity = risk.size(portfolio, market, side);
     if (quantity > 0 && active())
       return orders.execute(
-          id, portfolio, market, mode, side, quantity, properties.offlineDemo(), decision.reason());
-    portfolios.save(id, portfolio);
+          id, portfolio, market, mode, side, quantity, properties.offlineDemo(), decision.reason(), snapshot, deadline);
     if (!active()) return "Движок остановлен";
     return switch (side) {
       case HOLD -> "Ожидание";
@@ -252,8 +286,40 @@ public class TradingEngine {
     };
   }
 
+  private Result protect(String id, Market market, Mode mode, Portfolio p, MarketSnapshot snapshot) {
+    var quote = marketData.quote(market, snapshot);
+    var deadline = quote.expires();
+    p.update(quote.price(), LocalDate.now(ZoneId.of("Europe/Moscow")));
+    if (snapshot.time() > p.candle()) p.recordCandle(snapshot.time());
+    String limit = risk.limit(p);
+    if (limit.isEmpty()) return null;
+    return executeDecision(id, market, mode, snapshot, p,
+        new AiDecisionService.Assessment(Side.SELL, limit), deadline);
+  }
+
+  // Runs on another scheduler thread even while assess() waits for the provider.
+  @Scheduled(fixedDelay = 30000, initialDelay = 30000)
+  public void protectPositions() {
+    if (!active()) return;
+    for (var market : properties.markets())
+      for (var mode : properties.modes()) {
+        if (mode == Mode.MULTI_AGENT || properties.external(market, mode)) continue;
+        String id = properties.id(market, mode);
+        try {
+          var p = portfolios.load(id);
+          if (p.positionSide() != PositionSide.LONG || portfolios.pending(id).isPresent()) continue;
+          // A stale or missing candle must not disable last-price protection.
+          var snapshot = properties.demo() ? marketData.read(market)
+              : new MarketSnapshot(p.candle(), null);
+          protect(id, market, mode, p, snapshot);
+        } catch (RuntimeException e) {
+          log.warn("event=protection_failed portfolio={} error={}", id, e.getClass().getSimpleName());
+        }
+      }
+  }
+
   @Scheduled(fixedDelay = 30000)
-  public synchronized void reconcile() {
-    orders.reconcile();
+  public void reconcile() {
+    if (portfolios.ownsEngine()) orders.reconcile();
   }
 }

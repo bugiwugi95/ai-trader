@@ -4,7 +4,8 @@ import java.math.*;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import trader.config.TradingProperties.Side;
+import trader.config.TradingProperties;
+import trader.config.TradingProperties.*;
 
 final class Ui {
   private Ui() {}
@@ -62,13 +63,34 @@ final class Ui {
     };
   }
 
+  // Legacy reports retain their original portfolio keys, even after a model switch.
+  private record Label(Mode mode, String title) {}
+  private static final Map<String, Label> LABELS = new HashMap<>();
+
+  static {
+    for (String experiment : List.of("ДЕМО", "Вирт", "Песочница", "Testnet"))
+      for (var market : Market.values())
+        for (var mode : Mode.values())
+          for (var single : Model.values()) {
+            String title = switch (mode) {
+              case ALGO -> "📈 Обычный алгоритм";
+              case CASCADE -> "🧠 Каскад моделей";
+              case SINGLE -> "🤖 " + model(single.id);
+              case MULTI_AGENT -> "MULTI_AGENT";
+            };
+            LABELS.put(TradingProperties.portfolioId(experiment, market, mode, single),
+                new Label(mode, title));
+          }
+  }
+
+  static boolean isAlgo(String id) {
+    var label = LABELS.get(id);
+    return label != null && label.mode == Mode.ALGO;
+  }
+
   static String strategy(String id) {
-    String name = id.substring(id.lastIndexOf(' ') + 1);
-    return switch (name) {
-      case "Алго" -> "📈 Обычный алгоритм";
-      case "Каскад" -> "🧠 Каскад моделей";
-      default -> "🤖 " + model(name);
-    };
+    var label = LABELS.get(id);
+    return label == null ? html(id) : label.title;
   }
 
   static String action(Side side) {

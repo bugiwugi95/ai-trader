@@ -8,7 +8,12 @@ import trader.config.TradingProperties.Market;
 
 @Service
 public record MarketDataService(List<MarketDataProvider> providers, TradingProperties properties) {
-  public record MarketSnapshot(long time, TechnicalIndicators data, boolean closed, List<Double> closes) {
+  public record MarketSnapshot(long time, TechnicalIndicators data, boolean closed,
+      List<Double> closes, UUID id, Instant captured) {
+    public MarketSnapshot(long time, TechnicalIndicators data, boolean closed, List<Double> closes) {
+      this(time, data, closed, closes, UUID.randomUUID(), Instant.now());
+    }
+
     public MarketSnapshot {
       closes = List.copyOf(closes);
     }
@@ -20,6 +25,12 @@ public record MarketDataService(List<MarketDataProvider> providers, TradingPrope
     public MarketSnapshot(long time, TechnicalIndicators data) {
       this(time, data, false);
     }
+  }
+
+  public MarketDataProvider.Quote quote(Market market, MarketSnapshot snapshot) {
+    if (properties.demo())
+      return new MarketDataProvider.Quote(snapshot.data().price(), Instant.now());
+    return providers.stream().filter(p -> p.market() == market).findFirst().orElseThrow().quote();
   }
 
   public MarketSnapshot read(Market m) {

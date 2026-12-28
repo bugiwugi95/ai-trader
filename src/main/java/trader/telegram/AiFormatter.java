@@ -29,7 +29,7 @@ final class AiFormatter {
             .append(" · Самара");
     if (demo) out.append("\nДемонстрация · ответы смоделированы");
     for (var result : report.results()) {
-      if (result.portfolio().endsWith(" Алго")) continue;
+      if (isAlgo(result.portfolio())) continue;
       out.append("\n\n<b>").append(strategy(result.portfolio())).append("</b>");
       var attempts = calls.stream().filter(c -> c.portfolio().equals(result.portfolio())).toList();
       if (attempts.isEmpty()) out.append("\nВ этом цикле модель не вызывалась.");
@@ -74,9 +74,8 @@ final class AiFormatter {
   static String tokens(
       List<Usage> usage,
       List<ModelCall> calls,
-      int used,
-      int limit,
-      int reserve,
+      long used,
+      long limit,
       boolean hasCycle) {
     var out =
         new StringBuilder("🧮 <b>Токены</b>\nПоследний цикл: ")
@@ -111,7 +110,7 @@ final class AiFormatter {
         .append("\nОсталось: ")
         .append(count(Math.max(0, limit - used)))
         .append("\nОбновление лимита в 01:00 по Самаре.");
-    if ((long) used + reserve > limit) out.append("\nНа следующий запрос не хватает лимита.");
+    if (limit - used < trader.ai.AiDecisionService.RESERVE) out.append("\nНа следующий запрос не хватает лимита.");
     return out.toString();
   }
 }

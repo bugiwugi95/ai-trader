@@ -44,6 +44,7 @@ public class AiDecisionService {
       String id, Mode mode, String symbol, MarketSnapshot snapshot, Portfolio portfolio,
       double maxBuy) {
     var data = snapshot.data();
+    if (mode == Mode.MULTI_AGENT) return new Assessment(Side.HOLD, "Режим ещё не активен");
     if (mode == Mode.ALGO)
       return new Assessment(data.side(), technicalReason(data));
     String prompt = properties.demo() ? "" : prompt(symbol, snapshot, portfolio, maxBuy);
@@ -54,8 +55,9 @@ public class AiDecisionService {
     String uncertainty = "Недостаточная уверенность";
     for (Model m : models) {
       long key = properties.demo()
-          ? decisions.start(id, m.id)
-          : decisions.reserve(id, m.id, mode, properties.tokenLimit(), RESERVE)
+          ? decisions.start(id, m.id, mode, Purpose.TRADING, RESERVE, snapshot.id())
+          : decisions.reserve(id, m.id, mode, Purpose.TRADING, properties.totalLimit(),
+              properties.tokenLimit(m, Purpose.TRADING), RESERVE, snapshot.id())
               .orElseThrow(TokenLimitException::new);
       Decision d;
       if (properties.demo()) {

@@ -26,3 +26,23 @@ create table trading_cycles (
 --changeset trader:4
 alter table trading_cycles add column finished_at timestamptz;
 alter table trading_cycles alter column finished_at set default clock_timestamp();
+
+--changeset trader:5
+alter table decisions
+  add column purpose text not null default 'TRADING' check (purpose in ('TRADING','RESEARCH')),
+  add column reserved int not null default 1536 check (reserved > 0),
+  add column mode_id text,
+  add column agent_role text,
+  add column snapshot_id uuid;
+alter table settings add column owner_id uuid, add column generation bigint not null default 0;
+alter table portfolios add column mode_id text, add column revision bigint not null default 0;
+alter table orders
+  drop constraint orders_portfolio_candle_key,
+  add constraint one_side_per_candle unique(portfolio,candle,side),
+  add column action text generated always as
+    (case side when 'BUY' then 'OPEN_LONG' when 'SELL' then 'CLOSE' end) stored,
+  add column plan_id uuid,
+  add column strategy_version text,
+  add column snapshot_id uuid,
+  add column analysis_price numeric,
+  add column execution_quote numeric;

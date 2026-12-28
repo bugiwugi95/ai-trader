@@ -30,7 +30,7 @@ class TradingLogicTest {
           1000,
           Model.PRO,
           2,
-          10000,
+          10000L, Map.of(Model.LITE, 5000L, Model.PRO, 5000L), Map.of(),
           .75,
           14,
           12,
@@ -90,9 +90,10 @@ class TradingLogicTest {
 
   @BeforeEach
   void start() {
-    when(db.queryForObject(anyString(), eq(Integer.class), eq(1536))).thenReturn(0);
-    when(db.queryForObject(anyString(), eq(Integer.class), eq(1536), anyBoolean())).thenReturn(0);
-    when(db.queryForObject(anyString(), eq(Long.class), anyString(), anyString())).thenReturn(0L);
+    when(db.queryForObject(anyString(), eq(Boolean.class), any(UUID.class))).thenReturn(true);
+    when(db.queryForObject(anyString(), eq(Long.class))).thenReturn(0L);
+    when(db.queryForObject(anyString(), eq(Long.class), any(Object[].class))).thenReturn(0L);
+    when(db.update(eq("update decisions set tokens=? where id=? and tokens is null"), anyInt(), anyLong())).thenReturn(1);
     portfolio.update(300, LocalDate.now());
   }
 
@@ -193,7 +194,7 @@ class TradingLogicTest {
     when(giga.ask(eq(Model.LITE), anyString())).thenReturn(response(answer(true)));
     when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response(answer(false)));
     assertEquals(Side.BUY, advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40).side());
-    verify(db, times(2)).update("update decisions set tokens=? where id=?", 145, 0L);
+    verify(db, times(2)).update("update decisions set tokens=? where id=? and tokens is null", 145, 0L);
     verify(giga, times(2)).ask(any(), anyString());
   }
 
@@ -219,13 +220,13 @@ class TradingLogicTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> advisor.assess("x", Mode.SINGLE, "SBER", snapshot, portfolio, 40).side());
-    verify(db).update("update decisions set tokens=? where id=?", 145, 0L);
+    verify(db).update("update decisions set tokens=? where id=? and tokens is null", 145, 0L);
   }
 
   @Test
   void strategyBudgetBoundary() {
-    when(db.queryForObject(anyString(), eq(Integer.class), eq(1536), eq(false)))
-        .thenReturn(3464, 3465);
+    when(db.queryForObject(anyString(), eq(Long.class), eq(Model.PRO.id), eq("TRADING")))
+        .thenReturn(3464L, 3465L);
     when(giga.ask(any(), anyString())).thenReturn(response(answer(false)));
     assertEquals(Side.BUY, advisor.assess("x", Mode.SINGLE, "SBER", snapshot, portfolio, 40).side());
     assertThrows(AiDecisionService.TokenLimitException.class,
@@ -235,7 +236,7 @@ class TradingLogicTest {
 
   @Test
   void exhausted() {
-    when(db.queryForObject(anyString(), eq(Integer.class), eq(1536))).thenReturn(9000);
+    when(db.queryForObject(anyString(), eq(Long.class))).thenReturn(9000L);
     assertThrows(
         IllegalStateException.class,
         () -> advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40).side());
@@ -254,6 +255,7 @@ class TradingLogicTest {
   void independentBuyUsesOnlyPaperOrders(Side algo) {
     var provider = mock(MarketDataProvider.class);
     when(provider.market()).thenReturn(Market.STOCK);
+    when(provider.quote()).thenReturn(new MarketDataProvider.Quote(105, java.time.Instant.now()));
     var prices = new TreeMap<Long, Double>();
     long start = java.time.Instant.now().getEpochSecond() - 74 * 900;
     for (int i = 0; i < 74; i++) prices.put(start + i * 900, 100d);
@@ -267,6 +269,7 @@ class TradingLogicTest {
     when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response(answer(false)));
     var portfolios = mock(PortfolioRepository.class);
     when(portfolios.running()).thenReturn(true);
+    when(portfolios.ownsEngine()).thenReturn(true);
     when(portfolios.load("x")).thenReturn(portfolio);
     when(portfolios.reserve(eq("x"), eq(portfolio), any(), eq(false))).thenReturn(true);
     var broker = mock(Broker.class);
@@ -288,6 +291,8 @@ class TradingLogicTest {
             mock(trader.trading.repository.CycleRepository.class));
     var result = engine.step("x", Market.STOCK, Mode.SINGLE, snapshot);
     assertEquals(Side.BUY, result.decision());
+    assertEquals(105, portfolio.mark().doubleValue());
+    assertEquals(snapshot.data().price(), result.indicators().price());
     verify(giga).ask(eq(Model.PRO), anyString());
     verify(portfolios).settle(eq("x"), eq(portfolio), any(), any());
     verifyNoInteractions(broker);
@@ -307,7 +312,7 @@ class TradingLogicTest {
     when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response(answer(false)));
     assertEquals(Side.BUY, advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40).side());
     verify(giga).ask(eq(Model.PRO), anyString());
-    verify(db, times(2)).update("update decisions set tokens=? where id=?", 145, 0L);
+    verify(db, times(2)).update("update decisions set tokens=? where id=? and tokens is null", 145, 0L);
   }
 
   @Test
@@ -316,7 +321,7 @@ class TradingLogicTest {
     assertThrows(
         InvalidDecisionException.class, () -> advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40));
     verify(giga, times(1)).ask(any(), anyString());
-    verify(db).update("update decisions set tokens=? where id=?", 145, 0L);
+    verify(db).update("update decisions set tokens=? where id=? and tokens is null", 145, 0L);
     verify(db).update(eq("update decisions set verdict=? where id=?"), contains("Тикер"), eq(0L));
   }
 
@@ -325,12 +330,12 @@ class TradingLogicTest {
     when(giga.ask(any(), anyString())).thenReturn(new AiProvider.Reply(300, false, answer(false)));
     assertThrows(
         InvalidDecisionException.class, () -> advisor.assess("x", Mode.SINGLE, "SBER", snapshot, portfolio, 40));
-    verify(db).update("update decisions set tokens=? where id=?", 300, 0L);
+    verify(db).update("update decisions set tokens=? where id=? and tokens is null", 300, 0L);
   }
 
   @Test
   void budgetCheckedBeforeEscalation() {
-    when(db.queryForObject(anyString(), eq(Integer.class), eq(1536))).thenReturn(8400, 8545);
+    when(db.queryForObject(anyString(), eq(Long.class))).thenReturn(8400L, 8545L);
     when(giga.ask(any(), anyString())).thenReturn(response(answer(true)));
     assertThrows(
         IllegalStateException.class, () -> advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40));
@@ -354,10 +359,10 @@ class TradingLogicTest {
         new OrderService(
             properties, portfolios, notifier, List.of(), new PaperTradingService(properties));
     orders.execute(
-        "x", portfolio, Market.STOCK, Mode.ALGO, Side.BUY, 10, false, "Технический сигнал");
+        "x", portfolio, Market.STOCK, Mode.ALGO, Side.BUY, 10, false, "Технический сигнал", snapshot, java.time.Instant.now().plusSeconds(60));
     portfolio.update(310, LocalDate.now());
     orders.execute(
-        "x", portfolio, Market.STOCK, Mode.ALGO, Side.SELL, 10, false, "Технический сигнал");
+        "x", portfolio, Market.STOCK, Mode.ALGO, Side.SELL, 10, false, "Технический сигнал", snapshot, java.time.Instant.now().plusSeconds(60));
     verify(notifier)
         .orderSettled(
             argThat(
@@ -365,5 +370,72 @@ class TradingLogicTest {
                     r.side() == Side.SELL
                         && r.profit().compareTo(portfolio.cash().subtract(portfolio.initial()))
                             == 0));
+  }
+
+  @Test
+  void protectiveOrdersDoNotWaitForAnalysis() throws Exception {
+    var repo = mock(PortfolioRepository.class);
+    when(repo.ownsEngine()).thenReturn(true);
+    when(repo.running()).thenReturn(true);
+    var open = new Portfolio(100000);
+    open.update(300, LocalDate.now());
+    open.apply(Side.BUY, new Portfolio.OrderFill(10, 300, 3));
+    open.recordCandle(1);
+    when(repo.load(anyString())).thenAnswer(call -> new Portfolio(100000));
+    when(repo.load(properties.id(Market.STOCK, Mode.SINGLE))).thenReturn(open);
+    var provider = mock(MarketDataProvider.class);
+    when(provider.market()).thenReturn(Market.STOCK);
+    var bars = new TreeMap<Long, Double>();
+    long end = java.time.Instant.now().getEpochSecond() - 901;
+    for (int i = 0; i < 80; i++) bars.put(end - i * 900, 300d);
+    when(provider.candles(any())).thenReturn(bars);
+    when(provider.quote()).thenReturn(new MarketDataProvider.Quote(270, java.time.Instant.now()));
+    var feed = new MarketDataService(List.of(provider), properties);
+    var entered = new java.util.concurrent.CountDownLatch(1);
+    var release = new java.util.concurrent.CountDownLatch(1);
+    var slow = mock(AiDecisionService.class);
+    when(slow.assess(anyString(), any(), anyString(), any(), any(), anyDouble()))
+        .thenAnswer(call -> {
+          entered.countDown();
+          release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+          return new AiDecisionService.Assessment(Side.HOLD, "wait");
+        });
+    var orders = new OrderService(properties, repo, mock(TradingNotifier.class), List.of(),
+        new PaperTradingService(properties));
+    var engine = new TradingEngine(properties, repo, risk, feed, orders, slow,
+        mock(trader.trading.repository.CycleRepository.class));
+    try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+      var analysis = pool.submit(engine::analyze);
+      try {
+        assertTrue(entered.await(3, java.util.concurrent.TimeUnit.SECONDS));
+        pool.submit(engine::protectPositions).get(3, java.util.concurrent.TimeUnit.SECONDS);
+        verify(repo).reserve(eq(properties.id(Market.STOCK, Mode.SINGLE)), eq(open),
+            argThat(o -> o.side() == Side.SELL && o.quantity() == 10), eq(false));
+        assertFalse(analysis.isDone());
+      } finally {
+        release.countDown();
+      }
+      analysis.get();
+    }
+  }
+
+  @Test
+  void staleQuoteAndSnapshotCannotTriggerPurchase() {
+    var now = java.time.Instant.now();
+    assertThrows(IllegalStateException.class,
+        () -> new MarketDataProvider.Quote(300, now.minusSeconds(61)).expires());
+    assertThrows(IllegalArgumentException.class,
+        () -> new MarketDataProvider.Quote(Double.NaN, now));
+    var repo = mock(PortfolioRepository.class);
+    when(repo.load("x")).thenReturn(portfolio);
+    var orders = new OrderService(properties, repo, mock(TradingNotifier.class), List.of(),
+        new PaperTradingService(properties));
+    var engine = new TradingEngine(properties, repo, risk, new MarketDataService(List.of(), properties),
+        orders, advisor, mock(trader.trading.repository.CycleRepository.class));
+    var stale = new MarketDataService.MarketSnapshot(now.getEpochSecond() - 905, signal,
+        false, List.of(300d), UUID.randomUUID(), now.minusSeconds(121));
+    assertTrue(engine.step("x", Market.STOCK, Mode.SINGLE, stale).error());
+    verify(repo, never()).reserve(anyString(), any(), any(), anyBoolean());
+    verifyNoInteractions(giga);
   }
 }
