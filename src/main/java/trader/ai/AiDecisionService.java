@@ -7,7 +7,9 @@ import trader.ai.repository.DecisionRepository;
 import trader.client.JsonWriter;
 import trader.config.*;
 import trader.config.TradingProperties.*;
+import trader.market.MarketDataService.MarketSnapshot;
 import trader.market.TechnicalIndicators;
+import trader.portfolio.Portfolio;
 
 @Service
 public class AiDecisionService {
@@ -39,28 +41,35 @@ public class AiDecisionService {
   public record Assessment(Side side, String reason) {}
 
   public synchronized Assessment assess(
-      String id, Mode mode, String symbol, TechnicalIndicators data) {
-    if (mode == Mode.ALGO || data.side() == Side.HOLD)
-      return new Assessment(
-          data.side(), mode == Mode.ALGO ? "Технический сигнал" : "Нет сигнала для подтверждения");
+      String id, Mode mode, String symbol, MarketSnapshot snapshot, Portfolio portfolio,
+      double maxBuy) {
+    var data = snapshot.data();
+    if (mode == Mode.ALGO)
+      return new Assessment(data.side(), technicalReason(data));
+    String prompt = properties.demo() ? "" : prompt(symbol, snapshot, portfolio, maxBuy);
     var models =
         mode == Mode.SINGLE
             ? List.of(properties.single())
             : Arrays.asList(Model.values()).subList(0, properties.calls());
+    String uncertainty = "Недостаточная уверенность";
     for (Model m : models) {
-      int used = decisions.used(RESERVE);
-      if (!properties.demo() && (long) used + RESERVE > properties.dailyTokens())
-        throw new TokenLimitException();
-      long key = decisions.start(id, m.id);
+      long key = properties.demo()
+          ? decisions.start(id, m.id)
+          : decisions.reserve(id, m.id, mode, properties.tokenLimit(), RESERVE)
+              .orElseThrow(TokenLimitException::new);
       Decision d;
       if (properties.demo()) {
         d =
             new Decision(
-                data.side(), symbol, "Демонстрация", 0.95, mode == Mode.CASCADE && m == Model.LITE);
+                demoAction(data),
+                symbol,
+                "Демо по импульсу MACD",
+                0.95,
+                mode == Mode.CASCADE && m == Model.LITE);
         decisions.tokens(key, 0);
       } else {
         try {
-          d = requestDecision(key, m, symbol, data);
+          d = requestDecision(key, m, symbol, prompt);
         } catch (InvalidDecisionException e) {
           decisions.reject(key, e.getMessage());
           throw e;
@@ -75,31 +84,49 @@ public class AiDecisionService {
           };
       decisions.complete(
           key, verdict + (unclear ? " (неоднозначно)" : ""), JsonWriter.write(mapper, d));
-      if (!unclear) {
-        boolean confirmed = d.action == data.side();
-        return new Assessment(
-            confirmed ? d.action : Side.HOLD,
-            m.id
-                + " "
-                + d.action
-                + ": "
-                + d.reason()
-                + (confirmed ? "" : " (сигнал не подтверждён)"));
-      }
+      if (!unclear) return new Assessment(d.action, m.id + ": " + d.reason());
+      uncertainty = m.id + ": "
+          + (d.review ? "Нужна перепроверка. " : "Недостаточная уверенность. ") + d.reason();
     }
-    return new Assessment(Side.HOLD, "Нет уверенного подтверждения ИИ");
+    return new Assessment(Side.HOLD, uncertainty);
   }
 
-  private Decision requestDecision(long key, Model m, String symbol, TechnicalIndicators data) {
-    String prompt =
-        "Проверь сигнал для длинной позиции. Верни ровно один JSON-объект без Markdown и пояснений."
-            + " Ровно пять полей: action (BUY, SELL или HOLD), instrument (точный тикер), reason"
-            + " (непустая строка до 500 символов по-русски), confidence (число 0..1), review (нужен"
-            + " дополнительный анализ, boolean). "
-            + symbol
-            + " "
-            + JsonWriter.write(mapper, data);
+  private static Side demoAction(TechnicalIndicators data) {
+    if (data.macd() > data.signal()) return Side.BUY;
+    if (data.macd() < data.signal()) return Side.SELL;
+    return Side.HOLD;
+  }
+
+  private static String technicalReason(TechnicalIndicators d) {
+    return String.format(Locale.ROOT, "EMA %.2f / %.2f, MACD %.3f / %.3f, RSI %.1f. %s",
+        d.fast(), d.slow(), d.macd(), d.signal(), d.rsi(),
+        switch (d.side()) {
+          case BUY -> "Есть условия для покупки";
+          case SELL -> "Есть условия для продажи";
+          case HOLD -> "Условия входа и выхода не выполнены";
+        });
+  }
+
+  private String prompt(String symbol, MarketSnapshot snapshot, Portfolio p, double maxBuy) {
+    var d = snapshot.data();
+    var prices = snapshot.closes();
+    double change = (d.price() / prices.getFirst() - 1) * 100;
+    return String.format(Locale.ROOT, """
+        Самостоятельно оцени %s по закрытым свечам 15 мин. Только лонг без добора.
+        Учти расходы в обе стороны. При отсутствии преимущества выбери HOLD.
+        Закрытия от старых к новым %s, изменение %+.3f%%. RSI %.2f, EMA быстрая/медленная %.4f/%.4f,
+        MACD/линия %.4f/%.4f. Деньги %.2f, позиция %s, вход с комиссией %.4f,
+        купить можно до %s шт. Комиссия %.3f%% и проскальзывание %.3f%% за сторону.
+        Только JSON без Markdown, ровно 5 полей: instrument (тикер), action (BUY/SELL/HOLD),
+        reason (краткая конкретная причина по-русски до 500 символов), confidence (число 0..1),
+        review (нужна перепроверка, boolean).
+        """, symbol, prices, change, d.rsi(), d.fast(), d.slow(), d.macd(), d.signal(),
+        p.cash(), p.qty(), p.entry(), maxBuy, properties.fee() * 100, properties.slippage() * 100);
+  }
+
+  private Decision requestDecision(long key, Model m, String symbol, String prompt) {
     var response = provider.ask(m, prompt);
+    if (response.tokens() < 1) throw new InvalidDecisionException("Неизвестен расход токенов");
     decisions.tokens(key, response.tokens());
     if (response.tokens() > RESERVE)
       throw new InvalidDecisionException("Ответ превысил резерв токенов");

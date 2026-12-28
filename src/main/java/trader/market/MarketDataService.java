@@ -8,7 +8,15 @@ import trader.config.TradingProperties.Market;
 
 @Service
 public record MarketDataService(List<MarketDataProvider> providers, TradingProperties properties) {
-  public record MarketSnapshot(long time, TechnicalIndicators data, boolean closed) {
+  public record MarketSnapshot(long time, TechnicalIndicators data, boolean closed, List<Double> closes) {
+    public MarketSnapshot {
+      closes = List.copyOf(closes);
+    }
+
+    public MarketSnapshot(long time, TechnicalIndicators data, boolean closed) {
+      this(time, data, closed, data == null ? List.of() : List.of(data.price()));
+    }
+
     public MarketSnapshot(long time, TechnicalIndicators data) {
       this(time, data, false);
     }
@@ -26,13 +34,17 @@ public record MarketDataService(List<MarketDataProvider> providers, TradingPrope
                 * (1
                     + .045 * Math.sin((i + slot) % 32 * Math.PI / 16)
                     + .017 * (i % 2 == 0 ? 1 : -1)));
-      return new MarketSnapshot(slot, TechnicalIndicators.of(prices, properties));
+      return snapshot(slot, prices);
     }
     var provider = providers.stream().filter(p -> p.market() == m).findFirst().orElseThrow();
     var bars = provider.candles(now);
     if (bars.isEmpty() || bars.lastKey() > t - 900 || bars.lastKey() < t - 1860)
       return new MarketSnapshot(t, null, provider.closed());
-    return new MarketSnapshot(
-        bars.lastKey(), TechnicalIndicators.of(new ArrayList<>(bars.values()), properties));
+    return snapshot(bars.lastKey(), new ArrayList<>(bars.values()));
+  }
+
+  private MarketSnapshot snapshot(long time, List<Double> prices) {
+    var indicators = TechnicalIndicators.of(prices, properties);
+    return new MarketSnapshot(time, indicators, false, prices.subList(Math.max(0, prices.size() - 8), prices.size()));
   }
 }

@@ -95,6 +95,10 @@ public record TradingProperties(
       throw new IllegalArgumentException("Проверьте издержки");
   }
 
+  public int tokenLimit() {
+    return Math.min(dailyTokens, 10000);
+  }
+
   public boolean offlineDemo() {
     String token = System.getenv("TELEGRAM_BOT_TOKEN");
     return demo && (token == null || token.isBlank());

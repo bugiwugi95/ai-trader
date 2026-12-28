@@ -103,7 +103,7 @@ final class PortfolioFormatter {
 
   private static String receiptReason(Receipt r) {
     if (r.reason().startsWith("GigaChat-") && r.reason().contains(": "))
-      return "Модель подтвердила сигнал. Обоснование: «"
+      return "Решение модели: «"
           + html(r.reason().substring(r.reason().indexOf(": ") + 2))
           + "»";
     return StrategyText.tradeReason(r.reason(), r.side());

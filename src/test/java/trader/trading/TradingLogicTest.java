@@ -55,6 +55,26 @@ class TradingLogicTest {
           giga, properties, new trader.ai.repository.DecisionRepository(db), mapper);
   final TechnicalIndicators signal = new TechnicalIndicators(300, 55, 301, 299, 2, 1, Side.BUY);
 
+  final MarketDataService.MarketSnapshot snapshot = new MarketDataService.MarketSnapshot(1, signal);
+
+  @Test
+  void independentDecisionsOnSameFlatMarket() {
+    var data = TechnicalIndicators.of(Collections.nCopies(90, 300d), properties);
+    var flat = new MarketDataService.MarketSnapshot(2, data, false, List.of(299d, 300d));
+    assertEquals(Side.HOLD, advisor.assess("a", Mode.ALGO, "SBER", flat, portfolio, 40).side());
+    verifyNoInteractions(giga);
+    when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response(answer(false)));
+    when(giga.ask(eq(Model.LITE), anyString()))
+        .thenReturn(response(answer(false).replace("BUY", "SELL")));
+    assertEquals(Side.BUY, advisor.assess("s", Mode.SINGLE, "SBER", flat, portfolio, 40).side());
+    portfolio.apply(Side.BUY, new Portfolio.OrderFill(10, 300, 3));
+    assertEquals(Side.SELL, advisor.assess("c", Mode.CASCADE, "SBER", flat, portfolio, 0).side());
+    verify(giga).ask(eq(Model.PRO), argThat(prompt ->
+        prompt.contains("[299.0, 300.0]") && prompt.contains("100000.00")
+            && prompt.contains("40.0 шт") && !prompt.contains("side")));
+    verify(giga).ask(eq(Model.LITE), contains("позиция 10"));
+  }
+
   @Test
   void legacyBalance() throws Exception {
     var legacy =
@@ -71,6 +91,7 @@ class TradingLogicTest {
   @BeforeEach
   void start() {
     when(db.queryForObject(anyString(), eq(Integer.class), eq(1536))).thenReturn(0);
+    when(db.queryForObject(anyString(), eq(Integer.class), eq(1536), anyBoolean())).thenReturn(0);
     when(db.queryForObject(anyString(), eq(Long.class), anyString(), anyString())).thenReturn(0L);
     portfolio.update(300, LocalDate.now());
   }
@@ -159,10 +180,19 @@ class TradingLogicTest {
   }
 
   @Test
+  void confidentHoldOverridesBuyWithoutEscalation() {
+    when(giga.ask(eq(Model.LITE), anyString()))
+        .thenReturn(response(answer(false).replace("BUY", "HOLD")));
+    var decision = advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40);
+    assertEquals(Side.HOLD, decision.side());
+    verify(giga, times(1)).ask(any(), anyString());
+  }
+
+  @Test
   void escalation() {
     when(giga.ask(eq(Model.LITE), anyString())).thenReturn(response(answer(true)));
     when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response(answer(false)));
-    assertEquals(Side.BUY, advisor.assess("x", Mode.CASCADE, "SBER", signal).side());
+    assertEquals(Side.BUY, advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40).side());
     verify(db, times(2)).update("update decisions set tokens=? where id=?", 145, 0L);
     verify(giga, times(2)).ask(any(), anyString());
   }
@@ -170,7 +200,7 @@ class TradingLogicTest {
   @Test
   void ambiguous() {
     when(giga.ask(any(), anyString())).thenReturn(response(answer(true)));
-    assertEquals(Side.HOLD, advisor.assess("x", Mode.CASCADE, "SBER", signal).side());
+    assertEquals(Side.HOLD, advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40).side());
     verify(giga, times(2)).ask(any(), anyString());
   }
 
@@ -179,7 +209,7 @@ class TradingLogicTest {
     when(giga.ask(any(), anyString())).thenThrow(new IllegalStateException());
     assertThrows(
         IllegalStateException.class,
-        () -> advisor.assess("x", Mode.CASCADE, "SBER", signal).side());
+        () -> advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40).side());
     verify(giga).ask(eq(Model.LITE), anyString());
   }
 
@@ -188,8 +218,19 @@ class TradingLogicTest {
     when(giga.ask(any(), anyString())).thenReturn(response("error"));
     assertThrows(
         IllegalArgumentException.class,
-        () -> advisor.assess("x", Mode.SINGLE, "SBER", signal).side());
+        () -> advisor.assess("x", Mode.SINGLE, "SBER", snapshot, portfolio, 40).side());
     verify(db).update("update decisions set tokens=? where id=?", 145, 0L);
+  }
+
+  @Test
+  void strategyBudgetBoundary() {
+    when(db.queryForObject(anyString(), eq(Integer.class), eq(1536), eq(false)))
+        .thenReturn(3464, 3465);
+    when(giga.ask(any(), anyString())).thenReturn(response(answer(false)));
+    assertEquals(Side.BUY, advisor.assess("x", Mode.SINGLE, "SBER", snapshot, portfolio, 40).side());
+    assertThrows(AiDecisionService.TokenLimitException.class,
+        () -> advisor.assess("x", Mode.SINGLE, "SBER", snapshot, portfolio, 40));
+    verify(giga).ask(any(), anyString());
   }
 
   @Test
@@ -197,7 +238,7 @@ class TradingLogicTest {
     when(db.queryForObject(anyString(), eq(Integer.class), eq(1536))).thenReturn(9000);
     assertThrows(
         IllegalStateException.class,
-        () -> advisor.assess("x", Mode.CASCADE, "SBER", signal).side());
+        () -> advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40).side());
     verifyNoInteractions(giga);
   }
 
@@ -208,17 +249,21 @@ class TradingLogicTest {
       for (Mode mode : Mode.values()) assertFalse(properties.external(market, mode));
   }
 
-  @Test
-  void providerSignalAndAiConfirmationUseOnlyPaperOrders() {
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(value = Side.class, names = {"HOLD", "BUY"})
+  void independentBuyUsesOnlyPaperOrders(Side algo) {
     var provider = mock(MarketDataProvider.class);
     when(provider.market()).thenReturn(Market.STOCK);
     var prices = new TreeMap<Long, Double>();
     long start = java.time.Instant.now().getEpochSecond() - 74 * 900;
-    for (int i = 0; i < 60; i++) prices.put(start + i * 900, 100d);
-    for (int i = 0; i < 14; i++) prices.put(start + (60 + i) * 900, 100 + i * .1 + (i % 2));
+    for (int i = 0; i < 74; i++) prices.put(start + i * 900, 100d);
+    if (algo == Side.BUY)
+      for (int i = 0; i < 14; i++) prices.put(start + (60 + i) * 900, 100 + i * .1 + (i % 2));
     when(provider.candles(any())).thenReturn(prices);
     var feed = new MarketDataService(List.of(provider), properties);
     var snapshot = feed.read(Market.STOCK);
+    assertEquals(algo, snapshot.data().side());
+    assertEquals(8, snapshot.closes().size());
     when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response(answer(false)));
     var portfolios = mock(PortfolioRepository.class);
     when(portfolios.running()).thenReturn(true);
@@ -246,6 +291,13 @@ class TradingLogicTest {
     verify(giga).ask(eq(Model.PRO), anyString());
     verify(portfolios).settle(eq("x"), eq(portfolio), any(), any());
     verifyNoInteractions(broker);
+
+    when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response("invalid"));
+    var invalid = engine.step("x", Market.STOCK, Mode.SINGLE,
+        new MarketDataService.MarketSnapshot(snapshot.time() + 900, snapshot.data()));
+    assertTrue(invalid.error());
+    assertNull(invalid.decision());
+    verify(portfolios, times(1)).reserve(anyString(), any(), any(), anyBoolean());
   }
 
   @Test
@@ -253,7 +305,7 @@ class TradingLogicTest {
     when(giga.ask(eq(Model.LITE), anyString()))
         .thenReturn(response("```json\n" + answer(false).replace("0.9", "0.7") + "```"));
     when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response(answer(false)));
-    assertEquals(Side.BUY, advisor.assess("x", Mode.CASCADE, "SBER", signal).side());
+    assertEquals(Side.BUY, advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40).side());
     verify(giga).ask(eq(Model.PRO), anyString());
     verify(db, times(2)).update("update decisions set tokens=? where id=?", 145, 0L);
   }
@@ -262,7 +314,7 @@ class TradingLogicTest {
   void invalidCascadeBlocksEvenWhenNextModelCouldConfirm() {
     when(giga.ask(any(), anyString())).thenReturn(response(answer(false).replace("SBER", "BTC")));
     assertThrows(
-        InvalidDecisionException.class, () -> advisor.assess("x", Mode.CASCADE, "SBER", signal));
+        InvalidDecisionException.class, () -> advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40));
     verify(giga, times(1)).ask(any(), anyString());
     verify(db).update("update decisions set tokens=? where id=?", 145, 0L);
     verify(db).update(eq("update decisions set verdict=? where id=?"), contains("Тикер"), eq(0L));
@@ -272,7 +324,7 @@ class TradingLogicTest {
   void incompleteGenerationChargedBeforeRejection() {
     when(giga.ask(any(), anyString())).thenReturn(new AiProvider.Reply(300, false, answer(false)));
     assertThrows(
-        InvalidDecisionException.class, () -> advisor.assess("x", Mode.SINGLE, "SBER", signal));
+        InvalidDecisionException.class, () -> advisor.assess("x", Mode.SINGLE, "SBER", snapshot, portfolio, 40));
     verify(db).update("update decisions set tokens=? where id=?", 300, 0L);
   }
 
@@ -281,7 +333,7 @@ class TradingLogicTest {
     when(db.queryForObject(anyString(), eq(Integer.class), eq(1536))).thenReturn(8400, 8545);
     when(giga.ask(any(), anyString())).thenReturn(response(answer(true)));
     assertThrows(
-        IllegalStateException.class, () -> advisor.assess("x", Mode.CASCADE, "SBER", signal));
+        IllegalStateException.class, () -> advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40));
     verify(giga, times(1)).ask(any(), anyString());
   }
 
