@@ -8,22 +8,19 @@
 
 `git grep -w TradingEngine -- docs/java-graph.txt` показывает зависимости файла и обратные ссылки. Сверяй их с исходниками. Это локальная проекция Graphify по imports, references, implements и extends на имена файлов. Возможны ложные совпадения, пропуски вложенных типов, динамических вызовов и связей Spring. При недоступности инструмента используй `git grep -n -w TradingEngine -- src`.
 
-После добавления, удаления, перемещения типов или изменения зависимостей обнови карту из корня. Требуется [uv](https://docs.astral.sh/uv/getting-started/installation/) (проверен 0.13.9, Windows через `winget install --id astral-sh.uv -e`). Проверь `uv --version`. В новой облачной сессии повтори установку при необходимости. Нужен доступ к Python 3.12 и PyPI. Команды одинаковы в Linux и PowerShell. При ошибке остановись. Каталог .venv-graphify выделен только для графа, sync удаляет лишние пакеты внутри него.
+Обычно достаточно готовой карты. Не устанавливай Graphify автоматически. Если изменились связи, сначала закоммить Java-изменения локально. Генератор читает только HEAD через Git без подгрузки объектов. Рабочая копия и индекс игнорируются. Символические ссылки и подмодули в дереве Java блокируют генерацию.
 
-```
-uv venv --allow-existing --python 3.12 .venv-graphify
-uv pip sync --python .venv-graphify --only-binary :all: --require-hashes scripts/graphify.txt
-uv pip check --python .venv-graphify
-```
+Для обновления нужны Python 3.12, Git с поддержкой --no-lazy-fetch, доверенный локальный Docker с Linux-контейнерами x86_64 и локальным контекстом без DOCKER_HOST. Для подготовки также нужен [uv](https://docs.astral.sh/uv/getting-started/installation/) (проверен 0.13.9). Не используй удалённый Docker, перенаправленный сокет или удалённый builder. Без этих условий оставь прежнюю карту и укажи, что она может быть устаревшей.
 
-- Linux / Cloud — `.venv-graphify/bin/python scripts/graph.py`
-- Windows PowerShell — `.\.venv-graphify\Scripts\python.exe scripts\graph.py`
+Из корня в Linux или PowerShell (на Windows вместо python можно использовать py -3.12) после проверки скриптов и списка пакетов:
 
-Проверь `git diff -- docs/java-graph.txt` и включи изменения карты в тот же PR. Генерацию можно выполнять без сети. Скрипт читает Java в src/main/java. Не передавай ему конфигурацию, секреты или внешние документы.
+1. Только при явной подготовке или обновлении выполни `python -I scripts/graph.py --prepare`. Нужна сеть для PyPI и базового образа Python. uv распаковывает wheels по SHA-256 во временный каталог. Контекст сборки содержит только зависимости. Образ ai-trader-graph:0.9.137 остаётся локально.
+2. Запусти `python -I scripts/graph.py`. Контейнер без сети и томов получает только Java-файлы через stdin. Окружение очищается, корневая ФС доступна только для чтения. Рабочие файлы хранятся во временной памяти. Не запускай extract_java.py отдельно. В Java не должно быть секретов.
+3. Проверь `git diff -- docs/java-graph.txt` и включи обновление в тот же PR. При ошибке не переходи на запуск Graphify на хосте.
 
 ## Происхождение и обновление
 
-- [Graphify](https://github.com/Graphify-Labs/graphify) 0.9.137, пакет graphifyy, Apache-2.0. Используем Python API extract_java с Tree-sitter отдельно от Maven. Штатный `graphify install --project --platform codex` может менять инструкции и добавлять хуки. Здесь его пропускаем, используем проектный SKILL.md без LLM и агентов извлечения. При обновлении изучи изменения API и лицензии, запиши graphifyy==НОВАЯ_ВЕРСИЯ во временный файл graphify.in, выполни `uv pip compile --universal --generate-hashes graphify.in -o scripts/graphify.txt`. Проверь источники, хеши, доступность wheels на обеих ОС и diff карты.
+- [Graphify](https://github.com/Graphify-Labs/graphify) 0.9.137, пакет graphifyy, Apache-2.0. Используем Python API extract_java с Tree-sitter отдельно от Maven. Штатный `graphify install --project --platform codex` может менять инструкции и добавлять хуки. Здесь его пропускаем, используем проектный SKILL.md без LLM и агентов извлечения. При обновлении изучи изменения API и лицензии, запиши graphifyy==НОВАЯ_ВЕРСИЯ во временный файл graphify.in, выполни `uv pip compile --universal --generate-hashes graphify.in -o scripts/graphify.txt`. Сверь все версии и SHA-256 с PyPI JSON, проверь vulnerabilities и yanked, изучи изменения импортируемых модулей. Обнови тег в scripts/graph.py и документации, повтори подготовку и проверь diff карты.
 - [Ponytail](https://github.com/DietrichGebert/ponytail/tree/c01848810e995f356b91dfcf5d1d24fa8c5dda67) MIT. Скопированы skills/ponytail/SKILL.md и LICENSE без изменений. При обновлении сравни оба файла с выбранным коммитом и обнови ссылку. Полный Codex-плагин с Node.js-хуками, переключателями режима и командами не установлен. Для Java сначала ищи готовый Spring-компонент и тест. Упрощая решение, сохраняй транзакции и защиту от повторных заявок.
 
 ## Проверки
