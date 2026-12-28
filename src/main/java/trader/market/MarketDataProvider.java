@@ -20,6 +20,10 @@ public interface MarketDataProvider {
 
   Quote quote();
 
+  default boolean invalidatedAfter(java.time.Instant captured) {
+    return false;
+  }
+
   default boolean closed() {
     return false;
   }

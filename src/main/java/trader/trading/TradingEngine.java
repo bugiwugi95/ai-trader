@@ -10,7 +10,10 @@ import trader.ai.AiDecisionService;
 import trader.ai.InvalidDecisionException;
 import trader.config.TradingProperties;
 import trader.config.TradingProperties.*;
+import trader.market.SberMarket;
 import trader.market.MarketDataService;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.EventListener;
 import trader.market.MarketDataService.MarketSnapshot;
 import trader.portfolio.*;
 import trader.risk.RiskService;
@@ -19,6 +22,9 @@ import trader.trading.repository.CycleRepository;
 
 @Service
 public class TradingEngine {
+  private final ApplicationEventPublisher events;
+  private final java.util.concurrent.atomic.AtomicBoolean priceChanged =
+      new java.util.concurrent.atomic.AtomicBoolean();
   private final TradingProperties properties;
   private final PortfolioRepository portfolios;
   private final RiskService risk;
@@ -34,7 +40,8 @@ public class TradingEngine {
       MarketDataService marketData,
       OrderService orders,
       AiDecisionService advisor,
-      CycleRepository history) {
+      CycleRepository history, ApplicationEventPublisher events) {
+    this.events = events;
     this.properties = properties;
     this.portfolios = portfolios;
     this.risk = risk;
@@ -53,6 +60,10 @@ public class TradingEngine {
       for (var mode : properties.modes())
         portfolios.init(
             properties.id(market, mode), market == Market.STOCK ? 100000 : properties.usdt(), mode);
+  }
+
+  boolean eventDriven() {
+    return !properties.demo() && properties.markets().equals(Set.of(Market.STOCK));
   }
 
   public boolean active() {
@@ -148,11 +159,7 @@ public class TradingEngine {
       }
       return previousResult(id, market, snapshot, portfolio);
     }
-    Instant expires = snapshot.captured().plusSeconds(120);
-    if (!properties.demo()) {
-      Instant candleEnd = Instant.ofEpochSecond(snapshot.time() + 1800);
-      if (candleEnd.isBefore(expires)) expires = candleEnd;
-    }
+    Instant expires = snapshot.expires(properties.demo());
     if (!Instant.now().isBefore(expires))
       return new Result(id, market.symbol(), market.currency(), snapshot.time(), data,
           Side.HOLD, "Снимок устарел", "Ожидание", Balance.of(portfolio), true);
@@ -273,6 +280,15 @@ public class TradingEngine {
       Mode mode,
       AiDecisionService.Assessment decision, MarketSnapshot snapshot, Instant deadline) {
     Side side = decision.side();
+    if (market == Market.STOCK && side == Side.SELL && portfolio.qty().signum() > 0) {
+      var type = switch (decision.reason()) {
+        case "Стоп-лосс" -> SberMarket.Type.STOP_LOSS_TRIGGERED;
+        case "Фиксация прибыли" -> SberMarket.Type.TAKE_PROFIT_TRIGGERED;
+        default -> null;
+      };
+      if (type != null)
+        events.publishEvent(new SberMarket.Event(type, Instant.now(), null, portfolio.mark().doubleValue()));
+    }
     double quantity = risk.size(portfolio, market, side);
     if (quantity > 0 && active())
       return orders.execute(
@@ -293,8 +309,23 @@ public class TradingEngine {
     if (snapshot.time() > p.candle()) p.recordCandle(snapshot.time());
     String limit = risk.limit(p);
     if (limit.isEmpty()) return null;
+    if (snapshot.data() == null) {
+      UUID quoteId = UUID.nameUUIDFromBytes((market.symbol() + "|" + quote.at())
+          .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      snapshot = new MarketSnapshot(p.candle(), null, false, List.of(), quoteId, quote.at());
+    }
     return executeDecision(id, market, mode, snapshot, p,
         new AiDecisionService.Assessment(Side.SELL, limit), deadline);
+  }
+
+  @EventListener
+  void price(SberMarket.Event event) {
+    if (event.type() == SberMarket.Type.PRICE_UPDATED) priceChanged.set(true);
+  }
+
+  @Scheduled(fixedDelay = 1000)
+  void checkUpdates() {
+    if (priceChanged.getAndSet(false)) protectPositions();
   }
 
   // Runs on another scheduler thread even while assess() waits for the provider.

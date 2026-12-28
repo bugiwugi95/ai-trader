@@ -14,6 +14,12 @@ public record MarketDataService(List<MarketDataProvider> providers, TradingPrope
       this(time, data, closed, closes, UUID.randomUUID(), Instant.now());
     }
 
+    public Instant expires(boolean demo) {
+      Instant deadline = captured.plusSeconds(120);
+      Instant end = Instant.ofEpochSecond(time + 1800);
+      return !demo && end.isBefore(deadline) ? end : deadline;
+    }
+
     public MarketSnapshot {
       closes = List.copyOf(closes);
     }
@@ -30,7 +36,11 @@ public record MarketDataService(List<MarketDataProvider> providers, TradingPrope
   public MarketDataProvider.Quote quote(Market market, MarketSnapshot snapshot) {
     if (properties.demo())
       return new MarketDataProvider.Quote(snapshot.data().price(), Instant.now());
-    return providers.stream().filter(p -> p.market() == market).findFirst().orElseThrow().quote();
+    var provider = providers.stream().filter(p -> p.market() == market).findFirst().orElseThrow();
+    var quote = provider.quote();
+    if (snapshot.data() != null && provider.invalidatedAfter(snapshot.captured()))
+      throw new IllegalStateException("Данные менялись после потери связи");
+    return quote;
   }
 
   public MarketSnapshot read(Market m) {

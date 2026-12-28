@@ -10,6 +10,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.stereotype.Service;
 import trader.trading.repository.CycleRepository;
+import trader.market.SberMarket;
 
 @Service
 public class TradingScheduler {
@@ -22,6 +23,9 @@ public class TradingScheduler {
   private ScheduledFuture<?> scheduled;
   private long generation;
   private boolean enabled;
+  private boolean pendingEvent;
+  private boolean recovering = true;
+  private Instant lastClose = Instant.EPOCH;
   private volatile boolean busy;
   private volatile Instant next;
   private volatile String failure;
@@ -44,6 +48,28 @@ public class TradingScheduler {
     if (engine.active()) start();
   }
 
+  @EventListener
+  synchronized void marketEvent(SberMarket.Event event) {
+    if (!enabled) return;
+    switch (event.type()) {
+      case DATA_STALE, CONNECTION_LOST, MARKET_STATUS_CHANGED -> {
+        recovering = true;
+        return;
+      }
+      case PRICE_UPDATED -> {
+        if (!recovering) return;
+        recovering = false;
+      }
+      case CANDLE_CLOSED -> {
+        if (event.frame() != SberMarket.Frame.M15 || !event.at().isAfter(lastClose)) return;
+        lastClose = event.at();
+      }
+      default -> { return; }
+    }
+    if (busy) pendingEvent = true;
+    else schedule(Instant.now());
+  }
+
   public synchronized void start() {
     enabled = true;
     if (!busy) schedule(Instant.now());
@@ -51,6 +77,8 @@ public class TradingScheduler {
 
   public synchronized void stop() {
     enabled = false;
+    pendingEvent = false;
+    recovering = true;
     generation++;
     if (scheduled != null) scheduled.cancel(false);
     next = null;
@@ -70,6 +98,7 @@ public class TradingScheduler {
       scheduled = null;
       next = null;
     }
+    boolean eventDriven = engine.eventDriven();
     Instant started = Instant.now();
     failure = null;
     log.info("event=cycle_started at={}", started);
@@ -88,7 +117,7 @@ public class TradingScheduler {
             result.error());
       }
       synchronized (this) {
-        if (enabled) next = Instant.now().plus(delay);
+        if (enabled && !eventDriven) next = Instant.now().plus(delay);
       }
       var report =
           new CycleReport(
@@ -108,7 +137,11 @@ public class TradingScheduler {
     } finally {
       synchronized (this) {
         busy = false;
-        if (enabled) schedule(next == null ? Instant.now().plus(delay) : next);
+        if (enabled && pendingEvent) {
+          pendingEvent = false;
+          schedule(Instant.now());
+        } else if (enabled && !eventDriven)
+          schedule(next == null ? Instant.now().plus(delay) : next);
         log.info(
             "event=cycle_finished at={} duration_ms={} next={} error={}",
             started,

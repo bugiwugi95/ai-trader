@@ -1,0 +1,96 @@
+package trader.ai;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+import org.junit.jupiter.api.*;
+import trader.TestSettings;
+import trader.ai.GigaChatQueue.Key;
+import trader.ai.repository.DecisionRepository;
+import trader.config.TradingProperties.*;
+
+class GigaChatQueueTest {
+  final DecisionRepository db = mock(DecisionRepository.class);
+  final CountDownLatch started = new CountDownLatch(1);
+  final CountDownLatch release = new CountDownLatch(1);
+  final List<String> calls = new CopyOnWriteArrayList<>();
+  final GigaChatQueue queue = new GigaChatQueue((m, prompt) -> {
+    calls.add(prompt);
+    started.countDown();
+    try {
+      if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(e);
+    }
+    return new AiProvider.Reply(50, true, "{}");
+  }, TestSettings.stock(), db);
+
+  @BeforeEach
+  void setup() {
+    when(db.reserve(anyString(), anyString(), any(), any(), eq(40000L), eq(5000L), eq(1536), any()))
+        .thenReturn(OptionalLong.of(42));
+  }
+
+  @AfterEach
+  void close() {
+    release.countDown();
+    queue.shutdown();
+  }
+
+  Key key(Purpose purpose) {
+    return new Key("test", Mode.MULTI_AGENT, Model.PRO, purpose, UUID.randomUUID());
+  }
+
+  @Test
+  void serializedTradingBeforeResearchAndDeduplication() throws Exception {
+    var running = key(Purpose.RESEARCH);
+    Instant end = Instant.now().plusSeconds(10);
+    var first = queue.submit(running, "first", end);
+    assertTrue(started.await(2, TimeUnit.SECONDS));
+    assertThrows(RejectedExecutionException.class, () -> queue.submit(running, "duplicate", end));
+    var second = queue.submit(key(Purpose.RESEARCH), "research", end);
+    var third = queue.submit(key(Purpose.TRADING), "trade", end);
+    assertEquals(List.of("first"), calls);
+    release.countDown();
+    CompletableFuture.allOf(first, second, third).get(2, TimeUnit.SECONDS);
+    assertEquals(List.of("first", "trade", "research"), calls);
+    verify(db, times(2)).reserve(eq("test"), eq(Model.PRO.id), any(), eq(Purpose.RESEARCH),
+        eq(40000L), eq(5000L), eq(1536), any());
+    verify(db, times(3)).tokens(42, 50);
+  }
+
+  @Test
+  void boundedAndExpiredTasksDoNotSpend() throws Exception {
+    Instant end = Instant.now().plusSeconds(10);
+    queue.submit(key(Purpose.TRADING), "first", end);
+    assertTrue(started.await(2, TimeUnit.SECONDS));
+    var expired = queue.submit(key(Purpose.RESEARCH), "expired", Instant.now().plusMillis(100));
+    assertThrows(ExecutionException.class, () -> expired.get(2, TimeUnit.SECONDS));
+    var backlog = new ArrayList<CompletableFuture<?>>();
+    for (int i = 0; i < GigaChatQueue.CAPACITY; i++)
+      backlog.add(queue.submit(key(Purpose.RESEARCH), "research", end));
+    assertThrows(RejectedExecutionException.class, () -> queue.submit(key(Purpose.RESEARCH), "full", end));
+    var trade = queue.submit(key(Purpose.TRADING), "trade", end);
+    assertTrue(backlog.getLast().isCancelled());
+    backlog.forEach(f -> f.cancel(false));
+    release.countDown();
+    trade.get(2, TimeUnit.SECONDS);
+    assertEquals(List.of("first", "trade"), calls);
+    verify(db, times(2)).reserve(anyString(), anyString(), any(), any(), anyLong(), anyLong(), anyInt(), any());
+  }
+
+  @Test
+  void lateAnswerIsDiscardedButCharged() throws Exception {
+    var timeout = queue.submit(key(Purpose.TRADING), "slow", Instant.now().plusMillis(300));
+    assertTrue(started.await(2, TimeUnit.SECONDS));
+    assertInstanceOf(TimeoutException.class,
+        assertThrows(ExecutionException.class, () -> timeout.get(2, TimeUnit.SECONDS)).getCause());
+    release.countDown();
+    verify(db, timeout(2000)).tokens(42, 50);
+    verify(db, timeout(2000)).reject(42, "Ответ устарел");
+  }
+}

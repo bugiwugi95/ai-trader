@@ -64,6 +64,7 @@ class TradingSchedulerTest {
     assertFalse(scheduler.next().isBefore(before.plusSeconds(900)));
     scheduler.stop();
     jobs.getLast().run();
+    verify(engine).eventDriven();
     verifyNoMoreInteractions(engine);
     assertNull(scheduler.next());
   }
@@ -119,5 +120,22 @@ class TradingSchedulerTest {
     jobs.getFirst().run();
     verify(history).save(any());
     verifyNoInteractions(notifier);
+  }
+
+  @Test
+  void eventDrivenModeWaitsForNewCloseAndIgnoresReplays() {
+    when(engine.eventDriven()).thenReturn(true);
+    scheduler.start();
+    jobs.getFirst().run();
+    assertEquals(1, jobs.size());
+    var now = Instant.now();
+    for (int seconds : new int[]{0, 0, -900})
+      scheduler.marketEvent(new trader.market.SberMarket.Event(
+          trader.market.SberMarket.Type.CANDLE_CLOSED, now.plusSeconds(seconds),
+          trader.market.SberMarket.Frame.M15, 300));
+    assertEquals(2, jobs.size());
+    jobs.getLast().run();
+    verify(engine, times(2)).analyze();
+    assertNull(scheduler.next());
   }
 }

@@ -15,9 +15,8 @@ final class CycleFormatter {
     var out =
         new StringBuilder("📊 <b>AI Trader | ").append(time(report.startedAt())).append("</b>\n\n");
     out.append(
-        report.nextAt() == null
-            ? "⏹ Торговля остановлена"
-            : report.hasErrors() ? "🟠 Есть ошибки анализа" : "🟢 Система работает");
+        report.hasErrors() ? "🟠 Есть ошибки анализа"
+            : report.nextAt() == null ? "Сводка по событию или остановке" : "🟢 Система работает");
     out.append("\nРежим: ").append(mode).append("\n\nСбербанк — ");
     var data = indicators(report);
     out.append(data == null ? "нет свежей цены" : number(data.price(), 2) + " ₽");

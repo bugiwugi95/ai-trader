@@ -41,11 +41,15 @@ public class JsonHttpClient {
 
   HttpClient clientFor(URI uri) {
     return switch (uri.getHost()) {
-      case "ngw.devices.sberbank.ru", "api.giga.chat", "sandbox-invest-public-api.tbank.ru" ->
+      case "ngw.devices.sberbank.ru", "api.giga.chat", "sandbox-invest-public-api.tbank.ru", "invest-public-api.tbank.ru" ->
           providerClient;
       default -> client;
     };
   }
+  public WebSocket.Builder webSocket(URI uri) {
+    return clientFor(uri).newWebSocketBuilder();
+  }
+
   public JsonNode request(String url, Object payload, String... headers) {
     try {
       var requestBuilder =

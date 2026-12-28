@@ -33,7 +33,10 @@ public record OrderService(
       java.time.Instant deadline) {
     if (mode == Mode.MULTI_AGENT) throw new IllegalStateException("Режим ещё не активен");
     if (properties.external(market, mode)) broker(market).check(side, qty, portfolio.mark());
-    var order = new PendingOrder(UUID.randomUUID(), side, qty, snapshot.id(),
+    // Retries of one snapshot reuse the intent. Different snapshots may share a candle.
+    var intent = UUID.nameUUIDFromBytes((id + "|" + snapshot.id() + "|" + side)
+        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    var order = new PendingOrder(intent, side, qty, snapshot.id(),
         snapshot.data() == null ? null : java.math.BigDecimal.valueOf(snapshot.data().price()), deadline);
     if (!portfolios.reserve(id, portfolio, order, offline))
       return "Остановка или заявка уже зарегистрирована";
@@ -46,7 +49,7 @@ public record OrderService(
       return "Отправлено на сверку";
     }
     var fill = paperTrading.execute(side, qty, portfolio.mark());
-    finish(id, portfolio, order, fill, reason);
+    finish(id, portfolio, order, fill, reason, true);
     return "Исполнено %s %.8f по %.2f, комиссия %.4f"
         .formatted(side, fill.qty(), fill.price(), fill.fee());
   }
@@ -61,13 +64,17 @@ public record OrderService(
           var order = pending.get();
           Portfolio portfolio = portfolios.load(id);
           if (properties.external(m, mode))
-            broker(m).lookup(order.key()).ifPresent(fill -> finish(id, portfolio, order, fill));
+            broker(m).lookup(order.key()).ifPresent(fill -> finish(id, portfolio, order, fill, "Сверка ранее созданной заявки", false));
+          else if (!java.time.Instant.now().isBefore(order.deadline()))
+            finish(id, portfolio, order, new Portfolio.OrderFill(0, 0, 0),
+                "Истёк срок или сменился экземпляр. Заявка отменена", false);
           else
             finish(
                 id,
                 portfolio,
                 order,
-                paperTrading.execute(order.side(), order.quantity(), portfolio.mark()));
+                paperTrading.execute(order.side(), order.quantity(), portfolio.mark()),
+                "Сверка ранее созданной заявки", true);
         } catch (Exception e) {
           LoggerFactory.getLogger(OrderService.class)
               .warn("{} — заявка ожидает сверки ({})", id, e.getClass().getSimpleName());
@@ -75,13 +82,8 @@ public record OrderService(
       }
   }
 
-  private void finish(
-      String id, Portfolio portfolio, PendingOrder order, Portfolio.OrderFill fill) {
-    finish(id, portfolio, order, fill, "Сверка ранее созданной заявки");
-  }
-
-  private void finish(
-      String id, Portfolio portfolio, PendingOrder order, Portfolio.OrderFill fill, String reason) {
+  private void finish(String id, Portfolio portfolio, PendingOrder order,
+      Portfolio.OrderFill fill, String reason, boolean paperFill) {
     var profit =
         order.side() == Side.SELL && fill.qty() > 0
             ? fill.price()
@@ -89,7 +91,8 @@ public record OrderService(
                 .multiply(java.math.BigDecimal.valueOf(fill.qty()))
                 .subtract(fill.fee())
             : null;
-    portfolios.settle(id, portfolio, order, fill);
+    if (paperFill) portfolios.settlePaper(id, portfolio, order, fill);
+    else portfolios.settle(id, portfolio, order, fill);
     try {
       notifier.orderSettled(
           new TradingNotifier.Receipt(id, order.side(), fill, portfolio.cash(), profit, reason));

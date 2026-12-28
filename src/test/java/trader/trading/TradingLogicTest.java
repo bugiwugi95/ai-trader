@@ -52,15 +52,15 @@ class TradingLogicTest {
   final JdbcTemplate db = mock(JdbcTemplate.class);
   final AiDecisionService advisor =
       new AiDecisionService(
-          giga, properties, new trader.ai.repository.DecisionRepository(db), mapper);
+          new GigaChatQueue(giga, properties, new trader.ai.repository.DecisionRepository(db)), properties, new trader.ai.repository.DecisionRepository(db), mapper);
   final TechnicalIndicators signal = new TechnicalIndicators(300, 55, 301, 299, 2, 1, Side.BUY);
 
-  final MarketDataService.MarketSnapshot snapshot = new MarketDataService.MarketSnapshot(1, signal);
+  final MarketDataService.MarketSnapshot snapshot = new MarketDataService.MarketSnapshot(java.time.Instant.now().getEpochSecond() - 901, signal);
 
   @Test
   void independentDecisionsOnSameFlatMarket() {
     var data = TechnicalIndicators.of(Collections.nCopies(90, 300d), properties);
-    var flat = new MarketDataService.MarketSnapshot(2, data, false, List.of(299d, 300d));
+    var flat = new MarketDataService.MarketSnapshot(snapshot.time(), data, false, List.of(299d, 300d));
     assertEquals(Side.HOLD, advisor.assess("a", Mode.ALGO, "SBER", flat, portfolio, 40).side());
     verifyNoInteractions(giga);
     when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response(answer(false)));
@@ -288,13 +288,13 @@ class TradingLogicTest {
             feed,
             orders,
             advisor,
-            mock(trader.trading.repository.CycleRepository.class));
+            mock(trader.trading.repository.CycleRepository.class), event -> {});
     var result = engine.step("x", Market.STOCK, Mode.SINGLE, snapshot);
     assertEquals(Side.BUY, result.decision());
     assertEquals(105, portfolio.mark().doubleValue());
     assertEquals(snapshot.data().price(), result.indicators().price());
     verify(giga).ask(eq(Model.PRO), anyString());
-    verify(portfolios).settle(eq("x"), eq(portfolio), any(), any());
+    verify(portfolios).settlePaper(eq("x"), eq(portfolio), any(), any());
     verifyNoInteractions(broker);
 
     when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response("invalid"));
@@ -353,7 +353,7 @@ class TradingLogicTest {
               return null;
             })
         .when(portfolios)
-        .settle(anyString(), any(), any(), any());
+        .settlePaper(anyString(), any(), any(), any());
     var notifier = mock(TradingNotifier.class);
     var orders =
         new OrderService(
@@ -403,7 +403,7 @@ class TradingLogicTest {
     var orders = new OrderService(properties, repo, mock(TradingNotifier.class), List.of(),
         new PaperTradingService(properties));
     var engine = new TradingEngine(properties, repo, risk, feed, orders, slow,
-        mock(trader.trading.repository.CycleRepository.class));
+        mock(trader.trading.repository.CycleRepository.class), event -> {});
     try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
       var analysis = pool.submit(engine::analyze);
       try {
@@ -431,7 +431,7 @@ class TradingLogicTest {
     var orders = new OrderService(properties, repo, mock(TradingNotifier.class), List.of(),
         new PaperTradingService(properties));
     var engine = new TradingEngine(properties, repo, risk, new MarketDataService(List.of(), properties),
-        orders, advisor, mock(trader.trading.repository.CycleRepository.class));
+        orders, advisor, mock(trader.trading.repository.CycleRepository.class), event -> {});
     var stale = new MarketDataService.MarketSnapshot(now.getEpochSecond() - 905, signal,
         false, List.of(300d), UUID.randomUUID(), now.minusSeconds(121));
     assertTrue(engine.step("x", Market.STOCK, Mode.SINGLE, stale).error());

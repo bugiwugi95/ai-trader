@@ -79,11 +79,14 @@ public class PortfolioRepository {
   public Optional<PendingOrder> pending(String id) {
     return db
         .query(
-            "select id,side,quantity from orders where portfolio=? and status='PENDING'",
+            "select id,side,quantity,snapshot_id,analysis_price,"
+                + "case when submitted_by=? then valid_until end from orders where portfolio=? and status='PENDING'",
             (r, i) ->
                 new PendingOrder(
-                    r.getObject(1, UUID.class), Side.valueOf(r.getString(2)), r.getDouble(3)),
-            id)
+                    r.getObject(1, UUID.class), Side.valueOf(r.getString(2)), r.getDouble(3),
+                    r.getObject(4, UUID.class), r.getBigDecimal(5),
+                    r.getTimestamp(6) == null ? Instant.EPOCH : r.getTimestamp(6).toInstant()),
+            INSTANCE, id)
         .stream()
         .findFirst();
   }
@@ -101,11 +104,12 @@ public class PortfolioRepository {
         != portfolio.revision) return false;
     if (db.update("""
         insert into orders(id,portfolio,candle,side,quantity,status,snapshot_id,analysis_price,
-                           execution_quote,strategy_version)
-        select ?,?,?,?,?,'PENDING',?,?,?,'1' where clock_timestamp() < ?
+                           execution_quote,strategy_version,valid_until,submitted_by)
+        select ?,?,?,?,?,'PENDING',?,?,?,'1',?,? where clock_timestamp() < ?
         on conflict do nothing
         """, order.key, id, portfolio.candle(), order.side.name(), order.quantity,
-        order.snapshot, order.analysisPrice, portfolio.mark(), java.sql.Timestamp.from(order.deadline))
+        order.snapshot, order.analysisPrice, portfolio.mark(), java.sql.Timestamp.from(order.deadline),
+        INSTANCE, java.sql.Timestamp.from(order.deadline))
         == 0) return false;
     save(id, portfolio);
     return true;
@@ -127,6 +131,16 @@ public class PortfolioRepository {
       throw new IllegalStateException("Портфель изменился");
     portfolio.revision++;
     db.update("insert into history(portfolio,equity) values(?,?)", id, portfolio.equity());
+  }
+
+  @Transactional
+  public void settlePaper(String id, Portfolio portfolio, PendingOrder order, Portfolio.OrderFill fill) {
+    if (!db.queryForObject("""
+        select coalesce(submitted_by=owner_id and owner_id=? and valid_until>clock_timestamp(),false)
+        from orders o cross join settings s where o.id=? and s.id=1 for update of s,o
+        """, Boolean.class, INSTANCE, order.key))
+      throw new IllegalStateException("Истёк срок исполнения");
+    settle(id, portfolio, order, fill);
   }
 
   @Transactional

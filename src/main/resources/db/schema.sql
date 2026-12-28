@@ -46,3 +46,9 @@ alter table orders
   add column snapshot_id uuid,
   add column analysis_price numeric,
   add column execution_quote numeric;
+
+--changeset trader:6
+-- orders.id doubles as the durable idempotency key. Existing UUIDs remain unchanged.
+alter table orders drop constraint one_side_per_candle,
+  add column valid_until timestamptz,
+  add column submitted_by uuid;

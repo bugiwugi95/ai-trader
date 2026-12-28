@@ -253,4 +253,42 @@ class TradingDatabaseTest {
       db.update("delete from portfolios where id=?", id);
     }
   }
+
+  @Test
+  void cancelledIntentCannotBeReplayedButDistinctIntentInSameCandleCan() {
+    String id = options.id(Market.STOCK, Mode.ALGO);
+    var p = portfolios.load(id);
+    p.update(300, java.time.LocalDate.now());
+    p.recordCandle(102);
+    var snapshot = new MarketDataService.MarketSnapshot(102,
+        new TechnicalIndicators(300, 55, 301, 299, 2, 1, Side.BUY));
+    var first = new PortfolioRepository.PendingOrder(java.util.UUID.randomUUID(), Side.BUY, 10);
+    assertTrue(portfolios.reserve(id, p, first, true));
+    db.update("update orders set submitted_by=? where id=?", java.util.UUID.randomUUID(), first.key());
+    orders.reconcile();
+    assertEquals("CANCELLED", db.queryForObject("select status from orders where id=?",
+        String.class, first.key()));
+    assertEquals(100000, portfolios.load(id).cash().doubleValue());
+    assertFalse(portfolios.reserve(id, portfolios.load(id), first, true));
+    var second = new PortfolioRepository.PendingOrder(java.util.UUID.randomUUID(), Side.BUY, 10);
+    assertTrue(portfolios.reserve(id, portfolios.load(id), second, true));
+    db.update("update orders set valid_until=now()-interval '1 minute' where id=?", second.key());
+    orders.reconcile();
+    assertTrue(portfolios.pending(id).isEmpty());
+    assertEquals(0, db.queryForObject("select count(*) from trades where order_id in (?,?)",
+        Integer.class, first.key(), second.key()));
+    assertTrue(orders.execute(id, portfolios.load(id), Market.STOCK, Mode.ALGO, Side.BUY, 10,
+        true, "новое намерение", snapshot, Instant.now().plusSeconds(20)).startsWith("Исполнено"));
+    var retry = portfolios.load(id);
+    assertFalse(orders.execute(id, retry, Market.STOCK, Mode.ALGO, Side.BUY, 10, true,
+        "повтор", snapshot, Instant.now().plusSeconds(20)).startsWith("Исполнено"));
+    assertEquals(10, portfolios.load(id).qty().doubleValue());
+  }
+
+  @Test
+  void budgetsDefaultToZero() {
+    assertEquals(0, options.totalLimit());
+    for (var model : Model.values())
+      for (var purpose : Purpose.values()) assertEquals(0, options.tokenLimit(model, purpose));
+  }
 }

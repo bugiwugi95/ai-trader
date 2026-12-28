@@ -109,9 +109,11 @@ record ReportService(
   private String settings() {
     return "⚙️ <b>Настройки</b>\nСбербанк · "
         + portfolioReports.mode()
-        + "\nИнтервал анализа: "
+        + (!properties.demo() && properties.markets().equals(Set.of(Market.STOCK))
+            ? "\nАнализ SBER по закрытию 15-минутной свечи"
+            : "\nИнтервал анализа: "
         + properties.minutes()
-        + " мин\nВремя: Самара\nСводки: "
+        + " мин") + "\nВремя: Самара\nСводки: "
         + (notificationsEnabled() ? "включены" : "отключены")
         + "\n\n<b>Ограничения</b>\nНа одну позицию: "
         + number(properties.position() * 100, 1)

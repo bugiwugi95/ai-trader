@@ -14,7 +14,7 @@ import trader.portfolio.Portfolio;
 @Service
 public class AiDecisionService {
   public static final int RESERVE = 1536;
-  private final AiProvider provider;
+  private final GigaChatQueue queue;
   private final TradingProperties properties;
   private final DecisionRepository decisions;
 
@@ -22,11 +22,11 @@ public class AiDecisionService {
   private final DecisionParser parser;
 
   public AiDecisionService(
-      AiProvider provider,
+      GigaChatQueue queue,
       TradingProperties properties,
       DecisionRepository decisions,
       ObjectMapper mapper) {
-    this.provider = provider;
+    this.queue = queue;
     this.properties = properties;
     this.decisions = decisions;
     this.mapper = mapper;
@@ -40,7 +40,7 @@ public class AiDecisionService {
 
   public record Assessment(Side side, String reason) {}
 
-  public synchronized Assessment assess(
+  public Assessment assess(
       String id, Mode mode, String symbol, MarketSnapshot snapshot, Portfolio portfolio,
       double maxBuy) {
     var data = snapshot.data();
@@ -54,13 +54,10 @@ public class AiDecisionService {
             : Arrays.asList(Model.values()).subList(0, properties.calls());
     String uncertainty = "Недостаточная уверенность";
     for (Model m : models) {
-      long key = properties.demo()
-          ? decisions.start(id, m.id, mode, Purpose.TRADING, RESERVE, snapshot.id())
-          : decisions.reserve(id, m.id, mode, Purpose.TRADING, properties.totalLimit(),
-              properties.tokenLimit(m, Purpose.TRADING), RESERVE, snapshot.id())
-              .orElseThrow(TokenLimitException::new);
+      long key;
       Decision d;
       if (properties.demo()) {
+        key = decisions.start(id, m.id, mode, Purpose.TRADING, RESERVE, snapshot.id());
         d =
             new Decision(
                 demoAction(data),
@@ -70,8 +67,11 @@ public class AiDecisionService {
                 mode == Mode.CASCADE && m == Model.LITE);
         decisions.tokens(key, 0);
       } else {
+        var task = new GigaChatQueue.Key(id, mode, m, Purpose.TRADING, snapshot.id());
+        var answer = await(queue.submit(task, prompt, snapshot.expires(properties.demo())));
+        key = answer.decisionId();
         try {
-          d = requestDecision(key, m, symbol, prompt);
+          d = parser.parse(answer.reply().text(), symbol);
         } catch (InvalidDecisionException e) {
           decisions.reject(key, e.getMessage());
           throw e;
@@ -126,13 +126,17 @@ public class AiDecisionService {
         p.cash(), p.qty(), p.entry(), maxBuy, properties.fee() * 100, properties.slippage() * 100);
   }
 
-  private Decision requestDecision(long key, Model m, String symbol, String prompt) {
-    var response = provider.ask(m, prompt);
-    if (response.tokens() < 1) throw new InvalidDecisionException("Неизвестен расход токенов");
-    decisions.tokens(key, response.tokens());
-    if (response.tokens() > RESERVE)
-      throw new InvalidDecisionException("Ответ превысил резерв токенов");
-    if (!response.complete()) throw new InvalidDecisionException("Генерация не завершена");
-    return parser.parse(response.text(), symbol);
+  private static GigaChatQueue.Answer await(
+      java.util.concurrent.CompletableFuture<GigaChatQueue.Answer> result) {
+    try {
+      return result.get();
+    } catch (InterruptedException e) {
+      result.cancel(false);
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Запрос прерван", e);
+    } catch (java.util.concurrent.ExecutionException e) {
+      if (e.getCause() instanceof RuntimeException cause) throw cause;
+      throw new IllegalStateException("Ответ недоступен", e.getCause());
+    }
   }
 }
