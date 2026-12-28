@@ -27,3 +27,7 @@ jobs:
         env:
           TEST_DB_URL: jdbc:postgresql://localhost:5432/trader
       - run: docker build -t ai-trader:ci .
+      - run: |
+          cp .env.example .env
+          DATABASE_PASSWORD=ci-placeholder docker compose config --quiet
+          docker build -f Dockerfile.render -t ai-trader:render .

@@ -123,3 +123,5 @@ JAR собирается один раз и подходит для AMD64 и ARM
 - [T‑Invest OpenAPI](https://github.com/RussianInvestments/investAPI/blob/main/src/docs/swagger-ui/openapi.yaml) и [контракты песочницы](https://github.com/RussianInvestments/investAPI/blob/main/src/docs/contracts/sandbox.proto)
 - Bybit V5 — [подпись](https://bybit-exchange.github.io/docs/v5/guide), [свечи](https://bybit-exchange.github.io/docs/v5/market/kline), [заявки](https://bybit-exchange.github.io/docs/v5/order/create-order), [статус](https://bybit-exchange.github.io/docs/v5/order/open-order)
 - [Telegram Bot API](https://core.telegram.org/bots/api#getupdates)
+
+[Размещение с телефона на Render Free и Neon Free](docs/render.md)

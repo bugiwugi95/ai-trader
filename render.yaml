@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: ai-trader
+    runtime: docker
+    plan: free
+    region: frankfurt
+    branch: main
+    autoDeployTrigger: "off"
+    dockerfilePath: ./Dockerfile.render
+    healthCheckPath: /health
+    envVars:
+      - key: NEON_HOST
+        sync: false
+      - key: NEON_DATABASE
+        sync: false
+      - key: DATABASE_USERNAME
+        sync: false
+      - key: DATABASE_PASSWORD
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_ALLOWED_USER_ID
+        sync: false
+      - key: TINVEST_SANDBOX_TOKEN
+        sync: false
+      - key: GIGACHAT_AUTH_KEY
+        sync: false

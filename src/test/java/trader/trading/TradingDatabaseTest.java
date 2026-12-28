@@ -9,6 +9,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
 import trader.config.TradingProperties.*;
 import trader.market.*;
@@ -19,6 +20,7 @@ import trader.trading.repository.CycleRepository;
 @EnabledIfEnvironmentVariable(named = "TEST_DB_URL", matches = "jdbc:postgresql:.*")
 @Transactional
 class TradingDatabaseTest {
+  @MockitoBean TradingScheduler backgroundScheduler;
   @Autowired TradingEngine engine;
   @Autowired PortfolioRepository portfolios;
   @Autowired JdbcTemplate db;
@@ -48,6 +50,30 @@ class TradingDatabaseTest {
         2, db.queryForObject("select count(*) from orders where portfolio=?", Integer.class, id));
   }
 
+  @Autowired OrderService orders;
+  @Autowired trader.config.TradingProperties options;
+
+  @Test
+  void pendingPaperOrderIsRecoveredOnceFromPersistedState() {
+    String id = options.id(Market.STOCK, Mode.ALGO);
+    var portfolio = new Portfolio(100000);
+    portfolio.update(300, java.time.LocalDate.now());
+    portfolio.recordCandle(42);
+    var order = new PortfolioRepository.PendingOrder(java.util.UUID.randomUUID(), Side.BUY, 10);
+    assertTrue(portfolios.reserve(id, portfolio, order, true));
+    portfolios.init(id, 100000);
+    orders.reconcile();
+    var recovered = portfolios.load(id);
+    assertEquals(42, recovered.candle());
+    assertEquals(10, recovered.qty().doubleValue());
+    assertEquals(96993.997, recovered.cash().doubleValue(), 0.00001);
+    orders.reconcile();
+    assertEquals(recovered.cash(), portfolios.load(id).cash());
+    assertTrue(portfolios.pending(id).isEmpty());
+    assertEquals(1, db.queryForObject(
+        "select count(*) from orders o join trades t on t.order_id=o.id where o.id=? and o.status='FILLED'",
+        Integer.class, order.key()));
+  }
   @Autowired CycleRepository cycles;
 
   @Test
