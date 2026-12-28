@@ -7,3 +7,7 @@ target/
 *.pem
 *.p12
 *.jks
+
+.venv/
+.venv-graphify/
+graphify-out/
