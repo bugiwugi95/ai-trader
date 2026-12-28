@@ -1,8 +1,9 @@
 trader.AiTraderApplication -> -
-trader.ai.AiDecisionService -> AiProvider, DecisionParser, DecisionRepository, JsonWriter, Portfolio, TechnicalIndicators, TradingProperties
+trader.ai.AiDecisionService -> DecisionParser, DecisionRepository, GigaChatQueue, JsonWriter, Portfolio, TechnicalIndicators, TradingProperties
 trader.ai.AiProvider -> -
 trader.ai.DecisionParser -> -
 trader.ai.GigaChatClient -> AiProvider, JsonHttpClient, TradingProperties
+trader.ai.GigaChatQueue -> AiProvider, DecisionRepository, TradingProperties
 trader.ai.InvalidDecisionException -> -
 trader.ai.repository.DecisionRepository -> TradingProperties
 trader.broker.Broker -> TradingProperties
@@ -17,7 +18,9 @@ trader.config.TradingProperties -> -
 trader.market.BybitMarketDataClient -> JsonHttpClient, MarketDataProvider, TradingProperties
 trader.market.MarketDataProvider -> -
 trader.market.MarketDataService -> MarketDataProvider, TechnicalIndicators, TradingProperties
-trader.market.TInvestMarketDataClient -> MarketDataProvider, TInvestClient, TradingProperties
+trader.market.SberMarket -> TechnicalIndicators, TradingProperties
+trader.market.SberStream -> JsonHttpClient, SberMarket, TInvestClient
+trader.market.TInvestMarketDataClient -> MarketDataProvider, PortfolioRepository, SberMarket, SberStream, TInvestClient, TradingProperties
 trader.market.TechnicalIndicators -> TradingProperties
 trader.portfolio.Portfolio -> -
 trader.portfolio.PortfolioRepository -> JsonWriter, Portfolio, TradingProperties
@@ -39,7 +42,7 @@ trader.telegram.Ui -> TradingProperties
 trader.telegram.repository.TelegramUpdateRepository -> -
 trader.trading.CycleReport -> Portfolio, TechnicalIndicators
 trader.trading.OrderService -> Broker, PaperTradingService, Portfolio, PortfolioRepository, TradingNotifier, TradingProperties
-trader.trading.TradingEngine -> AiDecisionService, CycleReport, CycleRepository, InvalidDecisionException, MarketDataService, OrderService, Portfolio, PortfolioRepository, RiskService, TradingProperties
+trader.trading.TradingEngine -> AiDecisionService, CycleReport, CycleRepository, InvalidDecisionException, MarketDataService, OrderService, Portfolio, PortfolioRepository, RiskService, SberMarket, TradingProperties
 trader.trading.TradingNotifier -> CycleReport
-trader.trading.TradingScheduler -> CycleReport, CycleRepository, TradingEngine, TradingNotifier
+trader.trading.TradingScheduler -> CycleReport, CycleRepository, SberMarket, TradingEngine, TradingNotifier
 trader.trading.repository.CycleRepository -> CycleReport, JsonWriter, TradingProperties
