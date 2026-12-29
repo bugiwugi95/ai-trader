@@ -25,17 +25,20 @@ class RenderHealth {
   @EventListener(ApplicationReadyEvent.class)
   void start() throws IOException {
     server = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 16);
-    server.createContext("/", exchange -> {
-      try (exchange) {
-        boolean health = "/health".equals(exchange.getRequestURI().getRawPath());
-        boolean read = switch (exchange.getRequestMethod()) {
-          case "GET", "HEAD" -> true;
-          default -> false;
-        };
-        exchange.getResponseHeaders().set("Cache-Control", "no-store");
-        exchange.sendResponseHeaders(!health ? 404 : read ? 200 : 405, -1);
-      }
-    });
+    server.createContext(
+        "/",
+        exchange -> {
+          try (exchange) {
+            boolean health = "/health".equals(exchange.getRequestURI().getRawPath());
+            boolean read =
+                switch (exchange.getRequestMethod()) {
+                  case "GET", "HEAD" -> true;
+                  default -> false;
+                };
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.sendResponseHeaders(!health ? 404 : read ? 200 : 405, -1);
+          }
+        });
     server.start();
   }
 

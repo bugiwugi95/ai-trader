@@ -56,10 +56,30 @@ public record TradingProperties(
     MULTI_AGENT
   }
 
-  public enum Purpose { TRADING, RESEARCH }
-  public enum TradeAction { OPEN_LONG, OPEN_SHORT, CLOSE, HOLD }
-  public enum PositionSide { LONG, SHORT, FLAT }
-  public enum AgentRole { OBSERVER, RESEARCHER, TRADER, REVIEWER }
+  public enum Purpose {
+    TRADING,
+    RESEARCH
+  }
+
+  public enum TradeAction {
+    OPEN_LONG,
+    OPEN_SHORT,
+    CLOSE,
+    HOLD
+  }
+
+  public enum PositionSide {
+    LONG,
+    SHORT,
+    FLAT
+  }
+
+  public enum AgentRole {
+    OBSERVER,
+    RESEARCHER,
+    TRADER,
+    REVIEWER
+  }
 
   public enum Model {
     LITE("GigaChat-2"),
@@ -112,8 +132,7 @@ public record TradingProperties(
   public long totalLimit() {
     long sum = 0;
     for (var model : Model.values())
-      for (var purpose : Purpose.values())
-        sum = Math.addExact(sum, tokenLimit(model, purpose));
+      for (var purpose : Purpose.values()) sum = Math.addExact(sum, tokenLimit(model, purpose));
     return dailyTokens == null ? sum : Math.min(sum, dailyTokens);
   }
 
@@ -123,7 +142,10 @@ public record TradingProperties(
   }
 
   public boolean external(Market m, Mode mode) {
-    return !demo && mode != Mode.MULTI_AGENT && mode == externalMode && (m == Market.STOCK ? stockSandbox : cryptoTestnet);
+    return !demo
+        && mode != Mode.MULTI_AGENT
+        && mode == externalMode
+        && (m == Market.STOCK ? stockSandbox : cryptoTestnet);
   }
 
   public Set<String> experiments() {
