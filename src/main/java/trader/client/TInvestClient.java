@@ -8,7 +8,13 @@ import java.util.*;
 import org.springframework.stereotype.Component;
 
 @Component
-public record TInvestClient(JsonHttpClient httpClient) {
+public class TInvestClient {
+  private final JsonHttpClient httpClient;
+
+  public TInvestClient(JsonHttpClient httpClient) {
+    this.httpClient = httpClient;
+  }
+
   public static final String FIGI = "BBG004730N88";
 
   public JsonNode stock(String method, Object body) {

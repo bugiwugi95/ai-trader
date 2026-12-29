@@ -83,7 +83,7 @@ public class ReportRepository {
         select d.portfolio,d.model,d.details->>'action',d.details->>'reason',
         (d.details->>'confidence')::float8, (d.details->>'review')::boolean,d.tokens,d.verdict
         from decisions d join trading_cycles c on c.started_at=?
-        where d.at_time>=c.started_at and d.at_time<coalesce(c.finished_at,
+        where d.mode_id is distinct from 'MULTI_AGENT' and d.at_time>=c.started_at and d.at_time<coalesce(c.finished_at,
         (select min(started_at) from trading_cycles where started_at>c.started_at),c.next_at,now())
         and
         """
@@ -108,7 +108,7 @@ public class ReportRepository {
   public List<Usage> usage() {
     return db.query(
         """
-        select model,count(*),coalesce(sum(tokens) filter(where at_time>=date_trunc('day',now(),'Europe/Samara')),0),
+        select model,count(*),coalesce(sum(tokens) filter(where coalesce(accounted_at,at_time)>=date_trunc('day',statement_timestamp(),'Europe/Moscow')),0),
         coalesce(sum(tokens),0),count(*) filter(where tokens is null) from decisions where
         """
             + SCOPE

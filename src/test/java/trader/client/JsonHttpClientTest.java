@@ -19,8 +19,10 @@ class JsonHttpClientTest {
     var render = new JsonHttpClient(new ObjectMapper(), env);
     var provider = render.clientFor(giga);
     assertSame(provider, render.clientFor(URI.create("https://ngw.devices.sberbank.ru:9443")));
-    assertSame(provider, render.clientFor(URI.create("https://sandbox-invest-public-api.tbank.ru")));
+    assertSame(
+        provider, render.clientFor(URI.create("https://sandbox-invest-public-api.tbank.ru")));
     assertNotSame(provider.sslContext(), render.clientFor(telegram).sslContext());
-    assertSame(render.clientFor(telegram), render.clientFor(URI.create("https://api.giga.chat.example")));
+    assertSame(
+        render.clientFor(telegram), render.clientFor(URI.create("https://api.giga.chat.example")));
   }
 }

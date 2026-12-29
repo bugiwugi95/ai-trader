@@ -15,7 +15,9 @@ public record TradingProperties(
     double usdt,
     Model single,
     int calls,
-    int dailyTokens,
+    Long dailyTokens,
+    Map<Model, Long> trading,
+    Map<Model, Long> research,
     double confidence,
     int rsi,
     int fast,
@@ -50,7 +52,33 @@ public record TradingProperties(
   public enum Mode {
     ALGO,
     SINGLE,
-    CASCADE
+    CASCADE,
+    MULTI_AGENT
+  }
+
+  public enum Purpose {
+    TRADING,
+    RESEARCH
+  }
+
+  public enum TradeAction {
+    OPEN_LONG,
+    OPEN_SHORT,
+    CLOSE,
+    HOLD
+  }
+
+  public enum PositionSide {
+    LONG,
+    SHORT,
+    FLAT
+  }
+
+  public enum AgentRole {
+    OBSERVER,
+    RESEARCHER,
+    TRADER,
+    REVIEWER
   }
 
   public enum Model {
@@ -75,7 +103,9 @@ public record TradingProperties(
     if (!(minutes > 0
         && calls >= 1
         && calls <= 4
-        && dailyTokens >= 0
+        && (dailyTokens == null || dailyTokens >= 0)
+        && trading.values().stream().allMatch(v -> v >= 0)
+        && research.values().stream().allMatch(v -> v >= 0)
         && usdt > 0
         && Double.isFinite(usdt)
         && fast > 0
@@ -95,8 +125,15 @@ public record TradingProperties(
       throw new IllegalArgumentException("Проверьте издержки");
   }
 
-  public int tokenLimit() {
-    return Math.min(dailyTokens, 10000);
+  public long tokenLimit(Model model, Purpose purpose) {
+    return (purpose == Purpose.TRADING ? trading : research).getOrDefault(model, 0L);
+  }
+
+  public long totalLimit() {
+    long sum = 0;
+    for (var model : Model.values())
+      for (var purpose : Purpose.values()) sum = Math.addExact(sum, tokenLimit(model, purpose));
+    return dailyTokens == null ? sum : Math.min(sum, dailyTokens);
   }
 
   public boolean offlineDemo() {
@@ -105,7 +142,10 @@ public record TradingProperties(
   }
 
   public boolean external(Market m, Mode mode) {
-    return !demo && mode == externalMode && (m == Market.STOCK ? stockSandbox : cryptoTestnet);
+    return !demo
+        && mode != Mode.MULTI_AGENT
+        && mode == externalMode
+        && (m == Market.STOCK ? stockSandbox : cryptoTestnet);
   }
 
   public Set<String> experiments() {
@@ -119,11 +159,20 @@ public record TradingProperties(
   }
 
   public String id(Market m, Mode mode) {
-    return experiment(m, mode)
+    return portfolioId(experiment(m, mode), m, mode, single);
+  }
+
+  public static String portfolioId(String experiment, Market m, Mode mode, Model single) {
+    return experiment
         + " "
         + m.symbol()
         + " "
-        + (mode == Mode.ALGO ? "Алго" : mode == Mode.CASCADE ? "Каскад" : single.id);
+        + switch (mode) {
+          case ALGO -> "Алго";
+          case SINGLE -> single.id;
+          case CASCADE -> "Каскад";
+          case MULTI_AGENT -> "MULTI_AGENT";
+        };
   }
 
   public static String secret(String name) {
