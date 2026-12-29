@@ -220,6 +220,7 @@ class ShadowTest {
     agents.observe(book.snapshot("REGIME_CHANGED"));
     evidence();
     db.update("update strategy_versions set admission='APPROVED' where strategy_id='BREAKOUT'");
+    market.quote(300, Instant.now());
     int hour = Instant.now().atZone(ZoneId.of("Europe/Moscow")).getHour();
     assertFalse(memory.hasWindow(hour));
     book.propose(book.snapshot("ONLY_ONE"), agents);
@@ -235,6 +236,7 @@ class ShadowTest {
         """,
         hour);
     assertTrue(memory.hasWindow(hour));
+    market.quote(300, Instant.now());
     book.propose(book.snapshot("PLAN"), agents);
     var live = book.plans().live().orElseThrow();
     assertEquals(State.ACTIVE, live.state());
@@ -275,6 +277,7 @@ class ShadowTest {
     assertEquals(40, account.qty().intValueExact());
     if (planned) {
       close = true;
+      market.quote(300, Instant.now());
       agents.observe(book.snapshot("CONTROL"));
       review = "VETO";
       book.propose(book.snapshot("EXIT_VETO"), agents);
@@ -359,6 +362,19 @@ class ShadowTest {
             String.class,
             live.plan().id()));
     assertTrue(prompts.isEmpty());
+  }
+
+  @Test
+  void marketRefreshAfterMinuteBoundaryRestoresTheSignal() {
+    var feed = new ShadowMarket();
+    var t = Instant.parse("2026-04-01T10:00:59Z");
+    feed.quote(300, t);
+    var next = t.plusSeconds(2);
+    assertThrows(IllegalStateException.class, () -> feed.market.view(next));
+    feed.quote(300, next);
+    var spec = new trader.research.strategy.StrategyRegistry.Spec(
+        trader.research.strategy.StrategyRegistry.Id.BREAKOUT, 1, 5);
+    assertEquals(Side.BUY, feed.market.signal(Frame.M1, spec, next));
   }
 
   private String state() {
