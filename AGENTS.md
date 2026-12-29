@@ -15,6 +15,7 @@ Java 25, Spring Boot 3.5, Maven, PostgreSQL 17, Liquibase, Docker Compose, GitHu
 
 Открой только подходящие .agents/skills/<имя>/SKILL.md, даже если Codex не обнаружил их автоматически. Явный вызов через $имя.
 
+- [java-architecture](.agents/skills/java-architecture/SKILL.md) — для разработки и рефакторинга Java
 - graphify — связи классов и обновление карты
 - ponytail — упрощение решения в рамках текущих Java/Spring-компонентов
 - java-code-review — ревью Java diff
