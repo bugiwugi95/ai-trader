@@ -36,7 +36,7 @@ class GigaChatQueueTest {
 
   @BeforeEach
   void setup() {
-    when(db.reserve(anyString(), anyString(), any(), any(), eq(40000L), eq(5000L), eq(1536), any()))
+    when(db.reserve(anyString(), anyString(), any(), any(), eq(40000L), eq(5000L), eq(20000L), eq(1536), any()))
         .thenReturn(OptionalLong.of(42));
   }
 
@@ -61,7 +61,7 @@ class GigaChatQueueTest {
           () -> other.submit(key(Purpose.RESEARCH), "test", Instant.now().plusSeconds(5)).join());
       verify(provider, never()).ask(any(), anyString());
       verify(db, never())
-          .reserve(any(), any(), any(), any(), anyLong(), anyLong(), anyInt(), any());
+          .reserve(any(), any(), any(), any(), anyLong(), anyLong(), anyLong(), anyInt(), any());
     } finally {
       other.shutdown();
     }
@@ -144,6 +144,7 @@ class GigaChatQueueTest {
             eq(Purpose.RESEARCH),
             eq(40000L),
             eq(5000L),
+            eq(20000L),
             eq(1536),
             any());
     verify(db, times(3)).tokens(42, 50);
@@ -168,7 +169,7 @@ class GigaChatQueueTest {
     trade.get(2, TimeUnit.SECONDS);
     assertEquals(List.of("first", "trade"), calls);
     verify(db, times(2))
-        .reserve(anyString(), anyString(), any(), any(), anyLong(), anyLong(), anyInt(), any());
+        .reserve(anyString(), anyString(), any(), any(), anyLong(), anyLong(), anyLong(), anyInt(), any());
   }
 
   @Test

@@ -127,12 +127,8 @@ public class TradingScheduler {
       var report =
           new CycleReport(
               started, next, results, results.stream().anyMatch(CycleReport.Result::error));
-      boolean repeat =
-          !report.waitingReason().isEmpty()
-              && history
-                  .latest()
-                  .map(previous -> previous.waitingReason().equals(report.waitingReason()))
-                  .orElse(false);
+      boolean repeat = (report.hasErrors() || !report.waitingReason().isEmpty())
+          && history.latest().map(previous -> sameProblem(report, previous)).orElse(false);
       history.save(report);
       if (report.hasErrors()) failure = "Ошибки анализа или исполнения";
       if (!repeat && history.notificationsEnabled()) sendSummary(report);
@@ -155,6 +151,18 @@ public class TradingScheduler {
             failure);
       }
     }
+  }
+
+  private static boolean sameProblem(CycleReport report, CycleReport previous) {
+    if (!report.hasErrors()) return report.waitingReason().equals(previous.waitingReason());
+    if (!previous.hasErrors() || report.results().stream()
+        .anyMatch(r -> r.outcome().startsWith("Исполнено "))) return false;
+    return problems(report).equals(problems(previous));
+  }
+
+  private static List<List<String>> problems(CycleReport report) {
+    return report.results().stream().filter(CycleReport.Result::error)
+        .map(r -> List.of(r.portfolio(), r.rationale(), r.outcome())).toList();
   }
 
   private void sendSummary(CycleReport report) {

@@ -3,8 +3,6 @@ package trader.telegram.mapper;
 import static trader.telegram.mapper.Ui.*;
 
 import java.util.*;
-import trader.ai.repository.DecisionRepository.BudgetUsage;
-import trader.config.TradingProperties;
 import trader.config.TradingProperties.*;
 import trader.shadow.repository.AgentMemory.LastResult;
 import trader.shadow.repository.ShadowPlanRepository.Summary;
@@ -113,7 +111,13 @@ public final class AiFormatter {
       case "EDGE" -> "недостаточное преимущество";
       case "CONFLICT" -> "противоречие";
       case "NO_HISTORY" -> "нет истории рынка";
-      case "BUDGET" -> "ограничение бюджета";
+      case "BUDGET" -> "не хватило на резерв";
+      case "ZERO_BUDGET" -> "нулевой лимит";
+      case "EXHAUSTED" -> "лимит исчерпан или занят резервами";
+      case "HISTORY_GAP" -> "пропуски свечей после повторной загрузки";
+      case "HISTORY_SHORT" -> "менее 160 закрытых свечей";
+      case "HISTORY_SOURCE" -> "не подтверждены данные Т-Инвестиций";
+      case "GIGACHAT" -> "ошибка доступа или запроса GigaChat";
       case "INVALID_OR_STALE" -> "ответ некорректен или устарел";
       case "UNAVAILABLE" -> "ответ недоступен";
       case "INTERRUPTED", "RESTART_OR_STOP", "GENERATION" -> "остановка или перезапуск";
@@ -142,7 +146,9 @@ public final class AiFormatter {
     var row = rows.stream().filter(r -> r.role() == role).findFirst().orElse(null);
     String title = role(role) + " · ";
     if (row == null) return title + "Ожидает первого анализа";
-    title += date(row.at()) + (row.current() ? "" : " · архив");
+    boolean success = "INTERPRETATION".equals(row.trust()) || "HYPOTHESIS".equals(row.trust());
+    title += (success ? "успех " : "попытка ") + date(row.at()) + (row.current() ? "" : " · архив");
+    if (!success) title += " · успех " + date(row.success());
     if (row.trust().equals("PENDING")) return title + " · нет ответа пока";
     if (row.trust().equals("REJECTED")) return title + " · " + label(row.reason());
     if (!detail) return title + (row.current() ? " · готово" : "");
@@ -201,48 +207,13 @@ public final class AiFormatter {
     return out.toString();
   }
 
-  public static String tokens(List<Usage> usage, List<BudgetUsage> budgets, TradingProperties config) {
-    long confirmed = budgets.stream().mapToLong(BudgetUsage::confirmed).sum();
-    long reserved = budgets.stream().mapToLong(BudgetUsage::unknown).sum();
-    long limit = config.totalLimit();
-    long remaining = 0;
-    var models = new StringBuilder();
-    for (var model : List.of(Model.LITE, Model.ULTRA, Model.MAX, Model.PRO)) {
-      long used = 0, cap = 0, reserve = 0;
-      var split = new StringJoiner(" · ");
-      for (var purpose : Purpose.values()) {
-        var row = budgets.stream().filter(b -> b.model().equals(model.id) && b.purpose() == purpose)
-            .findFirst().orElse(new BudgetUsage(model.id, purpose, 0, 0));
-        long max = config.tokenLimit(model, purpose);
-        used += row.confirmed();
-        cap += max;
-        reserve += row.unknown();
-        remaining += Math.max(0, max - row.charged());
-        if (max > 0 || row.charged() > 0)
-          split.add((purpose == Purpose.TRADING ? "торг. " : "иссл. ") + count(row.confirmed())
-              + " / " + count(max) + (row.unknown() == 0 ? "" : " + резерв " + count(row.unknown())));
-      }
-      models.append("\n").append(model(model.id).replace("GigaChat ", ""))
-          .append(" — ").append(count(used)).append(" / ").append(count(cap));
-      if (split.length() > 0 && split.toString().contains(" · ")) models.append("\n  ").append(split);
-      else if (reserve > 0) models.append(" + резерв ").append(count(reserve));
-    }
-    var out = new StringBuilder("🧮 <b>Токены · локально за сутки</b>\nСегодня ")
-        .append(count(confirmed)).append(" · резерв ").append(count(reserved))
-        .append("\nС резервами ").append(count(confirmed + reserved)).append(" / ").append(count(limit))
-        .append("\nОсталось ").append(count(Math.max(0, Math.min(remaining, limit - confirmed - reserved))))
-        .append(models);
-    for (var purpose : Purpose.values()) {
-      long used = budgets.stream().filter(b -> b.purpose() == purpose).mapToLong(BudgetUsage::confirmed).sum();
-      long cap = Arrays.stream(Model.values()).mapToLong(m -> config.tokenLimit(m, purpose)).sum();
-      out.append(purpose == Purpose.TRADING ? "\nТорговля " : "\nИсследования ")
-          .append(count(used)).append(" / ").append(count(cap));
-    }
+  public static String experiment(List<Usage> usage) {
+    var out = new StringBuilder();
     out.append("\n\nЗа эксперимент ").append(count(usage.stream().mapToLong(Usage::total).sum()))
         .append(" · запросов ").append(count(usage.stream().mapToLong(Usage::requests).sum()));
     for (var u : usage)
       out.append("\n").append(model(u.model())).append(" · ").append(count(u.total()))
           .append(u.missing() > 0 ? " · без расхода в ответе " + count(u.missing()) : "");
-    return out + "\nСброс в 01:00 Самары (00:00 МСК). Баланс GigaChat неизвестен.";
+    return out.toString();
   }
 }

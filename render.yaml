@@ -5,7 +5,7 @@ services:
     plan: free
     region: frankfurt
     branch: main
-    autoDeployTrigger: "off"
+    autoDeployTrigger: commit
     dockerfilePath: ./Dockerfile.render
     healthCheckPath: /health
     envVars:

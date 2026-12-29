@@ -60,6 +60,19 @@ public class TelegramClient {
               navigation.keyboard(screen)));
   }
 
+  public void edit(long id, String message, String screen) {
+    if (id > 0 && message.length() <= 4000) {
+      try {
+        call("editMessageText", Map.of("chat_id", owner, "message_id", id,
+            "text", message, "parse_mode", "HTML", "reply_markup", navigation.keyboard(screen)));
+        return;
+      } catch (RuntimeException unavailable) {
+        // Old messages may no longer be editable.
+      }
+    }
+    show(message, screen);
+  }
+
   public void send(String message) {
     try {
       show(message, "/trades");

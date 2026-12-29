@@ -17,7 +17,7 @@ public record ShadowPlanRepository(AgentMemory memory) {
   private static final String LIVE = "state in ('DRAFT','REVIEW','APPROVED','ACTIVE','TRIGGERED')";
   private static final String OWNER =
       """
-       and exists(select from settings s where s.running and s.owner_id=? and s.generation=shadow_plans.generation)
+       and exists(select from settings s where s.running and s.shadow_enabled and s.owner_id=? and s.generation=shadow_plans.generation)
       """;
 
   public record Live(
@@ -88,7 +88,7 @@ public record ShadowPlanRepository(AgentMemory memory) {
             """
         update shadow_plans p set state='INVALIDATED',history=array_append(history,'INVALIDATED'),
           reason='RESTART_OR_STOP',finished=clock_timestamp() from settings s where s.owner_id=?
-          and (not s.running or s.generation<>p.generation)
+          and (not s.running or not s.shadow_enabled or s.generation<>p.generation)
           and (p.state<>'TRIGGERED' or not jsonb_exists(p.plan,'paper') or ?) and
         """
                 + LIVE,
@@ -99,7 +99,7 @@ public record ShadowPlanRepository(AgentMemory memory) {
         .update(
             """
         update agent_memory a set trust='REJECTED',reason='INTERRUPTED',available=clock_timestamp()
-        from settings s where s.owner_id=? and trust='PENDING' and (not s.running or s.generation<>a.generation)
+        from settings s where s.owner_id=? and trust='PENDING' and (not s.running or not s.shadow_enabled or s.generation<>a.generation)
         """,
             AiTraderApplication.INSTANCE);
   }
@@ -109,7 +109,7 @@ public record ShadowPlanRepository(AgentMemory memory) {
   public Optional<Summary> latest() {
     return memory.db().query(
         """
-        select p.plan,p.state,p.reason,s.running and p.generation=s.generation
+        select p.plan,p.state,p.reason,s.running and s.shadow_enabled and p.generation=s.generation
         from shadow_plans p cross join settings s where s.id=1
         order by p.version desc limit 1
         """,
@@ -152,7 +152,7 @@ public record ShadowPlanRepository(AgentMemory memory) {
             .update(
                 """
         insert into shadow_plans(id,version,snapshot,generation,plan,state)
-        select ?,?,?,?,?::jsonb,'DRAFT' from settings where owner_id=? and running and generation=?
+        select ?,?,?,?,?::jsonb,'DRAFT' from settings where owner_id=? and running and shadow_enabled and generation=?
         on conflict do nothing
         """,
                 plan.id(),
@@ -193,7 +193,7 @@ public record ShadowPlanRepository(AgentMemory memory) {
         update shadow_plans set state='EXECUTED',history=array_append(history,'EXECUTED'),
           finished=?,exit_price=?,net=?,reason=? where id=? and version=? and state='TRIGGERED' and plan=?::jsonb
         """
-                + " and exists(select from settings where owner_id=? and running)",
+                + " and exists(select from settings where owner_id=? and running and shadow_enabled)",
             Timestamp.from(at),
             exit,
             net,

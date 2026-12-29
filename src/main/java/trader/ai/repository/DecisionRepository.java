@@ -1,6 +1,7 @@
 package trader.ai.repository;
 
-import java.util.OptionalLong;
+import java.util.*;
+import trader.ai.model.TokenBudget;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,6 +40,22 @@ public class DecisionRepository {
                 rs.getString(1), Purpose.valueOf(rs.getString(2)), rs.getLong(3), rs.getLong(4)));
   }
 
+  public Map<TokenBudget, Long> limits() {
+    var values = new EnumMap<TokenBudget, Long>(TokenBudget.class);
+    db.query("select budget,tokens from ai_limits", rs -> {
+      values.put(TokenBudget.valueOf(rs.getString(1)), rs.getLong(2));
+    });
+    return values;
+  }
+
+  public boolean shadowBlocked(UUID snapshot) {
+    return db.queryForObject("""
+        select not exists(select from settings s join agent_memory a using(generation)
+          where s.id=1 and s.owner_id=? and s.running and s.shadow_enabled and not s.halted
+          and a.snapshot=? and a.trust='PENDING')
+        """, Boolean.class, trader.AiTraderApplication.INSTANCE, snapshot);
+  }
+
   public long used() {
     return db.queryForObject(
         "select coalesce(sum(coalesce(tokens,reserved)),0)" + TODAY, Long.class);
@@ -62,6 +79,12 @@ public class DecisionRepository {
       long limit,
       int reserve,
       java.util.UUID snapshot) {
+    return reserve(id, model, mode, purpose, total, limit, Long.MAX_VALUE, reserve, snapshot);
+  }
+
+  @Transactional
+  public OptionalLong reserve(String id, String model, Mode mode, Purpose purpose,
+      long total, long limit, long purposeLimit, int reserve, UUID snapshot) {
     if (!db.queryForObject(
         "select owner_id=? from settings where id=1 for update",
         Boolean.class,
@@ -71,11 +94,19 @@ public class DecisionRepository {
         && !db.queryForObject(
             """
         select exists(select from agent_memory a join settings s using(generation)
-          where s.running and a.snapshot=? and a.model=? and a.trust='PENDING')
+          where s.running and s.shadow_enabled and not s.halted and a.snapshot=? and a.model=? and a.trust='PENDING')
         """,
             Boolean.class,
             snapshot,
             model)) return OptionalLong.empty();
+    // Telegram updates lock the same settings row. Re-read all overrides after waiting.
+    var overrides = limits();
+    total = overrides.getOrDefault(TokenBudget.TOTAL, total);
+    limit = TokenBudget.role(model, purpose).map(overrides::get).orElse(limit);
+    long group = overrides.getOrDefault(TokenBudget.group(purpose), purposeLimit);
+    if (group != Long.MAX_VALUE && db.queryForObject(
+        "select coalesce(sum(coalesce(tokens,reserved)),0)" + TODAY + " and purpose=?",
+        Long.class, purpose.name()) > group - reserve) return OptionalLong.empty();
     if (reserve < 1
         || total < reserve
         || limit < reserve
@@ -107,7 +138,9 @@ public class DecisionRepository {
         snapshot);
   }
 
+  @Transactional
   public void tokens(long key, int count) {
+    db.queryForObject("select id from settings where id=1 for update", Integer.class);
     if (count < 0
         || db.update(
                 "update decisions set tokens=?,accounted_at=clock_timestamp() where id=? and tokens is null",

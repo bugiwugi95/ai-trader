@@ -31,7 +31,13 @@ public class GigaChatClient implements AiProvider {
     this.httpClient = httpClient;
   }
 
+  public synchronized Set<String> checkModels() {
+    refresh();
+    return Set.copyOf(available);
+  }
+
   private void refresh() {
+    expires = 0;
     var response =
         httpClient.request(
             "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",

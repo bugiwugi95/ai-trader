@@ -37,7 +37,15 @@ public class AiDecisionService {
   public record Decision(
       Side action, String instrument, String reason, double confidence, boolean review) {}
 
-  public static final class TokenLimitException extends IllegalStateException {}
+  public static final class TokenLimitException extends IllegalStateException {
+    public TokenLimitException() {
+      this("BUDGET");
+    }
+
+    TokenLimitException(String reason) {
+      super(reason);
+    }
+  }
 
   public record Assessment(Side side, String reason) {}
 

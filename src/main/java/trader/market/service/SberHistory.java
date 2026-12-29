@@ -62,16 +62,19 @@ public record SberHistory(
           if (!missing.isEmpty())
             fetch(frame, missing.getFirst(), missing.getLast().plusSeconds(frame.seconds()), bars);
           if (!missing(bars, frame, left, right, sessions).isEmpty())
-            throw new IllegalStateException();
+            throw new IOException("HISTORY_GAP");
         }
         right = left;
         while (bars.size() > 5000) bars.pollFirstEntry();
         if (bars.size() == 5000 && !bars.firstKey().isBefore(left)) break;
       }
-      if (bars.size() < 160) throw new IllegalStateException();
+      if (bars.size() < 160) throw new IOException("HISTORY_SHORT");
       return new Dataset("TINVEST:SBER", frame, List.copyOf(bars.values()));
-    } catch (RuntimeException unavailable) {
-      if (file.isBlank()) throw new IOException("Нет подтверждённой истории SBER");
+    } catch (IOException | RuntimeException unavailable) {
+      if (file.isBlank()) {
+        if (unavailable instanceof IOException failure) throw failure;
+        throw new IOException("HISTORY_SOURCE", unavailable);
+      }
       return csv(Path.of(file), now);
     }
   }

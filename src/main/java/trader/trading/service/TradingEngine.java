@@ -82,7 +82,8 @@ public class TradingEngine {
   }
 
   public boolean active() {
-    return portfolios.ownsEngine() && (properties.offlineDemo() || portfolios.running());
+    return portfolios.ownsEngine() && !portfolios.algoDisabled()
+        && (properties.offlineDemo() || portfolios.running());
   }
 
   public synchronized List<Result> analyze() {
@@ -433,7 +434,7 @@ public class TradingEngine {
   }
 
   public boolean protectPriceBatch(Extremes batch) {
-    if (!portfolios.ownsEngine() || properties.demo() && !active()) return true;
+    if (!portfolios.ownsEngine() || portfolios.halted() || properties.demo() && !active()) return true;
     boolean processed = true;
     for (var market : properties.markets())
       for (var account : protectedIds.get(market).entrySet()) {
