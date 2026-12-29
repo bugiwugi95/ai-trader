@@ -153,6 +153,8 @@ public record ShadowBook(
                 tests.add(b);
               });
     }
+    // No admissible entry and no position to close. Protection runs independently.
+    if (tests.isEmpty() && s.portfolio().qty().signum() == 0) return;
     var proposal =
         agents.plan(
             s,
@@ -173,6 +175,8 @@ public record ShadowBook(
                 limits(),
                 "lite",
                 memory.observation().stream().toList()));
+    // HOLD is already recorded in agent_memory. It has no executable plan to review.
+    if (proposal.action() == TradeAction.HOLD) return;
     var spec = proposal.spec();
     var d = StrategyRegistry.definition(spec.id(), spec.version());
     long version = plans.nextVersion();
@@ -229,8 +233,7 @@ public record ShadowBook(
       }
       if (!plans.advance(plan, REVIEW, APPROVED, review)) return;
       if (!allowed(s, plan) || !validReview(fresh, plan)) plans.end(plan, INVALIDATED, "STALE");
-      else if (plans.advance(plan, APPROVED, ACTIVE, null) && proposal.action() == TradeAction.HOLD)
-        plans.end(plan, CANCELLED, "NO_TRADE");
+      else plans.advance(plan, APPROVED, ACTIVE, null);
     } catch (Exception e) {
       plans.end(plan, REJECTED, "REVIEW_FAILED");
       throw e;

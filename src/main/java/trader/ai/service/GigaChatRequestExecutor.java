@@ -29,6 +29,7 @@ record GigaChatRequestExecutor(
     if (left < RESERVE) throw new AiDecisionService.TokenLimitException();
     if (k.mode() == Mode.MULTI_AGENT && k.portfolio() != null && decisions.shadowBlocked(k.snapshot()))
       throw new CancellationException();
+    if (expired(job)) throw new TimeoutException();
     int reserve =
         k.mode() == Mode.MULTI_AGENT
             ? Math.max(RESERVE, Math.addExact(provider.promptTokens(k.model(), job.prompt()), 512))
