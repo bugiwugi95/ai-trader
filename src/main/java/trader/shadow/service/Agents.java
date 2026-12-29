@@ -231,11 +231,14 @@ public record Agents(
             pro ? Purpose.RESEARCH : Purpose.TRADING,
             s.id());
     memory.begin(s, role, model, skills, s.captured().plusSeconds(pro ? 86400 * 30 : 300));
-    if (context instanceof Map<?, ?> inputs && inputs.get("plan") instanceof TradingPlan plan)
+    if (context instanceof Map<?, ?> inputs && inputs.get("plan") instanceof TradingPlan plan) {
       memory.linkPlan(plan.snapshot(), s.id());
+      if (plan.expires().isBefore(until)) until = plan.expires();
+    }
     Long decision = null;
     String stage = "freshness";
     int chars = 0;
+    String shape = "none";
     try {
       checkFresh(s, pro, until);
       stage = "queue";
@@ -245,6 +248,11 @@ public record Agents(
       checkFresh(s, pro, until);
       var text = answer.reply().text();
       chars = text == null ? 0 : text.length();
+      if (text != null) {
+        String body = text.strip();
+        shape = body.startsWith("{") ? (body.endsWith("}") ? "object" : "open_object")
+            : body.startsWith("```") ? "fence" : body.isEmpty() ? "empty" : "other";
+      }
       stage = "contract";
       var value = parse(text, type);
       stage = "persist";
@@ -262,9 +270,15 @@ public record Agents(
           ? json.getLocation() : null;
       var detail = cause instanceof com.fasterxml.jackson.databind.exc.ValueInstantiationException v
           ? v.getType().getRawClass().getSimpleName() : cause.getClass().getSimpleName();
+      if (cause instanceof com.fasterxml.jackson.databind.exc.ValueInstantiationException
+          && cause.getCause() instanceof IllegalArgumentException invalid) {
+        String rule = String.valueOf(invalid.getMessage());
+        if (Set.of("TIME_WINDOW", "ACTION_SPEC", "PRICE_RANGE", "PRICE_SCALE",
+            "VERDICT_REASON", "HYPOTHESIS").contains(rule)) detail += "." + rule;
+      }
       org.slf4j.LoggerFactory.getLogger(Agents.class).warn(
-          "event=agent_rejected role={} model={} snapshot={} stage={} reason={} detail={} chars={} offset={} age_ms={}",
-          role, model, s.id(), stage, reason, detail, chars,
+          "event=agent_rejected role={} model={} snapshot={} stage={} reason={} detail={} shape={} chars={} offset={} age_ms={}",
+          role, model, s.id(), stage, reason, detail, shape, chars,
           location == null ? -1 : location.getCharOffset(),
           Duration.between(s.captured(), Instant.now()).toMillis());
       memory.finish(s, role, null, reason);

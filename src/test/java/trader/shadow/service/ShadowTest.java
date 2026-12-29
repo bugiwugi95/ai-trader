@@ -518,7 +518,9 @@ class ShadowTest {
     evidence();
     hold = true;
     book.propose(book.snapshot("CONTROL"), agents);
-    assertEquals("CANCELLED", state());
+    assertEquals(0, db.queryForObject("select count(*) from shadow_plans", Integer.class));
+    assertEquals("HOLD", db.queryForObject(
+        "select result->>'action' from agent_memory where role='TRADER'", String.class));
     assertTrue(book.plans().live().isEmpty());
     assertFalse(prompts.containsKey(Model.MAX));
     hold = false;

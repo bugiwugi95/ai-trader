@@ -27,7 +27,7 @@ public final class AgentResponse {
   public record Hypothesis(Pattern pattern, Spec spec, int alternative) {
     public Hypothesis {
       if (spec.id() == Id.NO_TRADE || spec.value() == alternative)
-        throw new IllegalArgumentException();
+        throw new IllegalArgumentException("HYPOTHESIS");
       new Spec(spec.id(), spec.version(), alternative);
     }
   }

@@ -175,6 +175,8 @@ public record ShadowBook(
                 limits(),
                 "lite",
                 memory.observation().stream().toList()));
+    // HOLD is already recorded in agent_memory. It has no executable plan to review.
+    if (proposal.action() == TradeAction.HOLD) return;
     var spec = proposal.spec();
     var d = StrategyRegistry.definition(spec.id(), spec.version());
     long version = plans.nextVersion();
@@ -209,10 +211,6 @@ public record ShadowBook(
     try {
       if (!validReview(s, plan)) {
         plans.end(plan, REJECTED, "JAVA");
-        return;
-      }
-      if (proposal.action() == TradeAction.HOLD) {
-        plans.end(plan, CANCELLED, "NO_TRADE");
         return;
       }
       if (!plans.advance(plan, DRAFT, REVIEW, null)) return;

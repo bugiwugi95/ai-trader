@@ -62,6 +62,16 @@ class GigaChatQueueTest {
   }
 
   @Test
+  void expiredBeforeCountDoesNotReachProvider() {
+    var provider = mock(AiProvider.class);
+    var executor = new GigaChatRequestExecutor(provider, TestSettings.stock(), db);
+    var job = new GigaChatQueue.Job(key(Purpose.TRADING), "expired", Instant.EPOCH,
+        new CompletableFuture<>());
+    assertThrows(TimeoutException.class, () -> executor.request(job));
+    verifyNoInteractions(provider);
+  }
+
+  @Test
   void failedCountDoesNotReserveOrGenerate() {
     var provider = mock(AiProvider.class);
     when(provider.promptTokens(Model.PRO, "test")).thenThrow(new IllegalStateException());

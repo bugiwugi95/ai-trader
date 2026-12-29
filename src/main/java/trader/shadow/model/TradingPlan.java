@@ -52,7 +52,7 @@ public record TradingPlan(
   public record Review(Verdict verdict, Reason reason) {
     public Review {
       if ((verdict == Verdict.APPROVE) != (reason == Reason.OK))
-        throw new IllegalArgumentException();
+        throw new IllegalArgumentException("VERDICT_REASON");
     }
   }
 
@@ -74,21 +74,16 @@ public record TradingPlan(
       int seconds,
       int hourMsk) {
     public Proposal {
-      if (hourMsk < 0
-          || hourMsk > 23
-          || seconds < 30
-          || seconds > 3600
-          || (action == TradeAction.OPEN_SHORT || action == TradeAction.OPEN_LONG)
-              && action != spec.action()
-          || low.signum() <= 0
-          || low.compareTo(high) > 0
-          || high.compareTo(BigDecimal.valueOf(1e9)) > 0
-          || low.scale() > 9
-          || high.scale() > 9
-          || low.scale() < -9
-          || high.scale() < -9
+      if (hourMsk < 0 || hourMsk > 23 || seconds < 30 || seconds > 3600)
+        throw new IllegalArgumentException("TIME_WINDOW");
+      if (((action == TradeAction.OPEN_SHORT || action == TradeAction.OPEN_LONG)
+              && action != spec.action())
           || (spec.id() == Id.NO_TRADE) != (action == TradeAction.HOLD))
-        throw new IllegalArgumentException();
+        throw new IllegalArgumentException("ACTION_SPEC");
+      if (low.signum() <= 0 || low.compareTo(high) > 0 || high.compareTo(BigDecimal.valueOf(1e9)) > 0)
+        throw new IllegalArgumentException("PRICE_RANGE");
+      if (low.scale() > 9 || high.scale() > 9 || low.scale() < -9 || high.scale() < -9)
+        throw new IllegalArgumentException("PRICE_SCALE");
     }
 
     public boolean includes(BigDecimal price) {

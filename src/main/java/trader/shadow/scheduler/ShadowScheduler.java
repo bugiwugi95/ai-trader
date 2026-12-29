@@ -142,12 +142,11 @@ public final class ShadowScheduler {
     if (change) nextPlan = lastPlan.plusSeconds(60);
     // Check entry windows only when planning is due. Protection already ran above.
     if (!now.isBefore(nextPlan)
-        && book.paperMode()
         && live.isEmpty()
         && book.portfolios().load(book.portfolio()).qty().signum() == 0) {
       int hour = now.atZone(ZoneId.of("Europe/Moscow")).getHour();
       if (book.memory().observation().isEmpty()) nextPlan = now.plusSeconds(5);
-      else if (!book.memory().hasWindow(hour)) nextPlan = now.plusSeconds(30);
+      else if (book.paperMode() && !book.memory().hasWindow(hour)) nextPlan = now.plusSeconds(30);
     }
     if (!now.isBefore(nextPlan)
         && !planning.get()
@@ -203,6 +202,9 @@ public final class ShadowScheduler {
               book.memory().finish(s, AgentRole.RESEARCHER, null, reason);
               return;
             }
+            org.slf4j.LoggerFactory.getLogger(ShadowScheduler.class).info(
+                "event=history_ready frame={} bars={} official={}",
+                data.frame(), data.bars().size(), "TINVEST:SBER".equals(data.source()));
             agents.research(book.snapshot("HOURLY"), data);
           });
     }

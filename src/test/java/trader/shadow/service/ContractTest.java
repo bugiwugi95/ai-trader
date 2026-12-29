@@ -45,9 +45,10 @@ class ContractTest {
         {"spec":{"id":"BREAKOUT","version":1,"value":5},"action":"OPEN_SHORT","frame":"M1",
          "low":299,"high":301,"seconds":180,"hourMsk":10}
         """;
-    assertThrows(
+    var invalid = assertThrows(
         com.fasterxml.jackson.databind.JsonMappingException.class,
         () -> Agents.parse(proposal, Proposal.class));
+    assertEquals("ACTION_SPEC", invalid.getCause().getMessage());
     var valid = Agents.parse(proposal.replace("\"version\":1", "\"version\":2"), Proposal.class);
     assertTrue(valid.spec().shorted());
   }
