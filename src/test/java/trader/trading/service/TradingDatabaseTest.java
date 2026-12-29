@@ -38,7 +38,7 @@ class TradingDatabaseTest {
   @Autowired DecisionRepository decisions;
   @Test
   @Transactional(propagation = Propagation.NOT_SUPPORTED)
-  void differentModelsCannotExceedSharedTelegramLimit() throws Exception {
+  void differentModelsIgnoreOldSharedLimit() throws Exception {
     String id = "shared " + java.util.UUID.randomUUID();
     portfolios.init(id, 100000);
     var barrier = new CyclicBarrier(2);
@@ -48,11 +48,10 @@ class TradingDatabaseTest {
           .map(model -> workers.submit(() -> {
             barrier.await(5, TimeUnit.SECONDS);
             return decisions.reserve(id, model.id, null, Purpose.TRADING,
-                10000, 5000, 10000, 1536, null).isPresent();
+                5000, 1536, null).isPresent();
           })).toList();
-      assertNotEquals(jobs.getFirst().get(10, TimeUnit.SECONDS),
-          jobs.getLast().get(10, TimeUnit.SECONDS));
-      assertEquals(1536, decisions.used());
+      for (var job : jobs) assertTrue(job.get(10, TimeUnit.SECONDS));
+      assertEquals(3072, decisions.used());
     } finally {
       db.update("delete from ai_limits where budget='TRADING'");
       db.update("delete from decisions where portfolio=?", id);
@@ -88,7 +87,7 @@ class TradingDatabaseTest {
         () -> {
           barrier.await(5, TimeUnit.SECONDS);
           return decisions
-              .reserve(id, Model.LITE.id, Mode.CASCADE, Purpose.TRADING, 20000, 5000, 1536, null)
+              .reserve(id, Model.LITE.id, Mode.CASCADE, Purpose.TRADING, 5000, 1536, null)
               .isPresent();
         };
     try (var workers = Executors.newFixedThreadPool(2)) {
@@ -284,30 +283,30 @@ class TradingDatabaseTest {
     var restarted = new DecisionRepository(db);
     assertEquals(2500, restarted.used(m, Purpose.TRADING));
     assertTrue(
-        decisions.reserve(null, m, Mode.SINGLE, Purpose.TRADING, 3000, 3000, 1500, null).isEmpty());
+        decisions.reserve(null, m, Mode.SINGLE, Purpose.TRADING, 3000, 1500, null).isEmpty());
     decisions.tokens(id, 1234);
     assertEquals(1234, restarted.used(m, Purpose.TRADING));
   }
 
   @Test
-  void persistedUnknownCostAndIndependentResearchBudget() {
+  void unknownCostCountsAcrossPurposes() {
     String id = options.id(Market.STOCK, Mode.SINGLE);
     portfolios.init(id, 100000, Mode.SINGLE);
     String model = Model.PRO.id;
     long key =
         decisions
-            .reserve(id, model, Mode.SINGLE, Purpose.TRADING, 50000, 20000, 15000, null)
+            .reserve(id, model, Mode.SINGLE, Purpose.TRADING, 20000, 15000, null)
             .orElseThrow();
     var restarted = new DecisionRepository(db);
     assertEquals(15000, restarted.used(model, Purpose.TRADING));
     assertTrue(
         decisions
-            .reserve(id, model, Mode.CASCADE, Purpose.TRADING, 50000, 20000, 5001, null)
+            .reserve(id, model, Mode.CASCADE, Purpose.TRADING, 20000, 5001, null)
             .isEmpty());
     assertTrue(
         decisions
-            .reserve(null, model, Mode.MULTI_AGENT, Purpose.RESEARCH, 50000, 5001, 5001, null)
-            .isPresent());
+            .reserve(null, model, Mode.MULTI_AGENT, Purpose.RESEARCH, 20000, 5001, null)
+            .isEmpty());
     decisions.tokens(key, 99);
     assertEquals(99, restarted.used(model, Purpose.TRADING));
     assertThrows(IllegalStateException.class, () -> decisions.tokens(key, 1));
@@ -315,7 +314,7 @@ class TradingDatabaseTest {
         "update decisions set at_time=now()-interval '2 days',accounted_at=now()-interval '2 days' where id=?",
         key);
     assertEquals(0, restarted.used(model, Purpose.TRADING));
-    assertEquals(5001, restarted.used(model, Purpose.RESEARCH));
+    assertEquals(0, restarted.used(model, Purpose.RESEARCH));
   }
 
   @Test
@@ -444,8 +443,7 @@ class TradingDatabaseTest {
 
   @Test
   void budgetsDefaultToZero() {
-    assertEquals(0, options.totalLimit());
     for (var model : Model.values())
-      for (var purpose : Purpose.values()) assertEquals(0, options.tokenLimit(model, purpose));
+      assertEquals(0, options.tokenLimit(model));
   }
 }

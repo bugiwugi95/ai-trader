@@ -88,7 +88,7 @@ class ShadowTest {
     db.update("update settings set running=true");
     book.portfolios().init(book.portfolio(), 100000, Mode.MULTI_AGENT);
     when(budgets.reserve(
-            anyString(), anyString(), any(), any(), anyLong(), anyLong(), anyLong(), anyInt(), any()))
+            anyString(), anyString(), any(), any(), anyLong(), anyInt(), any()))
         .thenReturn(OptionalLong.of(1));
     agents =
         new Agents(
@@ -111,6 +111,41 @@ class ShadowTest {
             book.risk(),
             book.paper(),
             false);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.CsvSource({
+      "JSON_PARSE,ошибка разбора JSON",
+      "INVALID_FIELDS,не прошли проверку",
+      "TIMEOUT,истекло время",
+      "STALE_QUOTE,котировка старше"
+  })
+  void rejectedObservationReachesTelegram(String reason, String message) {
+    var provider = mock(AiProvider.class);
+    if (reason.equals("TIMEOUT"))
+      when(provider.ask(any(), anyString())).thenThrow(
+          new IllegalStateException(new java.net.http.HttpTimeoutException("fixture")));
+    else
+      when(provider.ask(any(), anyString())).thenReturn(
+          new AiProvider.Reply(100, true, reason.equals("JSON_PARSE") ? "{" : "{}"));
+    var cfg = TestSettings.stock();
+    var observer = new Agents(memory, beans.catalog(), new GigaChatQueue(provider, cfg, budgets),
+        cfg, budgets, beans.tools(), fixture.market);
+    var s = book.snapshot("CONTROL");
+    var view = s.market();
+    if (reason.equals("STALE_QUOTE"))
+      view = new View(new trader.market.client.MarketDataProvider.Quote(
+          300, Instant.now().minusSeconds(61)), view.frames(), view.starts());
+    var input = new AgentMemory.Snapshot(s.id(), s.captured(), s.generation(), s.event(),
+        view, s.portfolio());
+    assertThrows(Exception.class, () -> observer.observe(input));
+    var rows = memory.latestRoles();
+    assertEquals(reason, rows.stream().filter(r -> r.role() == AgentRole.OBSERVER)
+        .findFirst().orElseThrow().reason());
+    assertTrue(trader.telegram.mapper.AiFormatter.result(AgentRole.OBSERVER, rows, false)
+        .contains(message));
+    if (reason.equals("STALE_QUOTE")) verifyNoInteractions(provider);
+    else if (!reason.equals("TIMEOUT")) verify(budgets).tokens(1, 100);
   }
 
   private void evidence() throws Exception {
@@ -371,6 +406,10 @@ class ShadowTest {
     assertEquals(State.ACTIVE, live.state());
     assertEquals(4, prompts.size());
     assertFalse(prompts.get(Model.MAX).contains("reconsider"));
+    for (var prompt : prompts.values()) {
+      assertFalse(prompt.contains("## Допустимый результат"));
+      assertFalse(prompt.contains("## Источники знаний"));
+    }
     assertTrue(prompts.get(Model.MAX).contains("\"high\":302"));
     assertEquals(
         10,
@@ -513,7 +552,6 @@ class ShadowTest {
                 Model.LITE.id,
                 Mode.MULTI_AGENT,
                 Purpose.TRADING,
-                20000,
                 10000,
                 5000,
                 s.id())
@@ -529,7 +567,6 @@ class ShadowTest {
                 Model.LITE.id,
                 Mode.MULTI_AGENT,
                 Purpose.TRADING,
-                20000,
                 10000,
                 5000,
                 s.id())
@@ -539,7 +576,7 @@ class ShadowTest {
   @Test
   void exhaustedBudgetIsVisible() {
     when(budgets.reserve(
-            anyString(), anyString(), any(), any(), anyLong(), anyLong(), anyLong(), anyInt(), any()))
+            anyString(), anyString(), any(), any(), anyLong(), anyInt(), any()))
         .thenReturn(OptionalLong.empty());
     assertThrows(Exception.class, () -> agents.observe(book.snapshot("CONTROL")));
     assertTrue(prompts.isEmpty());

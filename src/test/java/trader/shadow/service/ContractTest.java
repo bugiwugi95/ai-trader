@@ -7,6 +7,25 @@ import trader.shadow.model.TradingPlan.*;
 
 class ContractTest {
   @Test
+  void acceptsOnlyAnUnambiguousFencedObject() throws Exception {
+    String json = "{\"verdict\":\"VETO\",\"reason\":\"RISK\"}";
+    assertEquals(Verdict.VETO, Agents.parse("```json\n" + json + "\n```", Review.class).verdict());
+    for (String invalid : new String[]{"null", "text " + json, "```\n" + json + " {}\n```"})
+      assertThrows(Exception.class, () -> Agents.parse(invalid, Review.class));
+  }
+
+  @Test
+  void distinguishesSyntaxValidationTimeoutAndInvalidation() {
+    assertEquals("JSON_PARSE", Agents.failure(assertThrows(Exception.class,
+        () -> Agents.parse("{", Review.class))));
+    assertEquals("INVALID_FIELDS", Agents.failure(assertThrows(Exception.class,
+        () -> Agents.parse("{\"verdict\":\"APPROVE\",\"reason\":\"RISK\"}", Review.class))));
+    assertEquals("TIMEOUT", Agents.failure(new java.util.concurrent.CompletionException(
+        new IllegalStateException(new java.net.http.HttpTimeoutException("fixture")))));
+    assertEquals("DATA_GAP", Agents.failure(new IllegalStateException("DATA_GAP")));
+  }
+
+  @Test
   void rejectsInjectionCoercionAndAmbiguity() {
     for (String text :
         new String[] {

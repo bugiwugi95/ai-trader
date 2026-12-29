@@ -22,16 +22,9 @@ record GigaChatRequestExecutor(
     Key k = job.key();
     var limits = decisions.limits();
     var usage = decisions.budgets();
-    var total = TokenBudget.TOTAL.balance(properties, limits, usage);
-    var group = TokenBudget.group(k.purpose()).balance(properties, limits, usage);
-    long limit = TokenBudget.role(k.model().id, k.purpose())
-        .map(b -> b.limit(properties, limits)).orElse(properties.tokenLimit(k.model(), k.purpose()));
-    long charged = usage.stream()
-        .filter(u -> u.model().equals(k.model().id) && u.purpose() == k.purpose())
-        .mapToLong(DecisionRepository.BudgetUsage::charged).sum();
-    if (total.limit() == 0 || group.limit() == 0 || limit == 0)
-      throw new AiDecisionService.TokenLimitException("ZERO_BUDGET");
-    long left = Math.min(total.left(), Math.min(group.left(), limit - charged));
+    var balance = TokenBudget.valueOf(k.model().name()).balance(properties, limits, usage);
+    if (balance.limit() == 0) throw new AiDecisionService.TokenLimitException("ZERO_BUDGET");
+    long left = balance.left();
     if (left <= 0) throw new AiDecisionService.TokenLimitException("EXHAUSTED");
     if (left < RESERVE) throw new AiDecisionService.TokenLimitException();
     if (k.mode() == Mode.MULTI_AGENT && k.portfolio() != null && decisions.shadowBlocked(k.snapshot()))
@@ -49,9 +42,7 @@ record GigaChatRequestExecutor(
                 k.model().id,
                 k.mode(),
                 k.purpose(),
-                total.limit(),
-                limit,
-                group.limit(),
+                balance.limit(),
                 reserve,
                 k.snapshot())
             .orElseThrow(AiDecisionService.TokenLimitException::new);

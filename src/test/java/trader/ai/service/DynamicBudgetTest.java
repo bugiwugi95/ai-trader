@@ -39,7 +39,7 @@ class DynamicBudgetTest {
   }
 
   @Test
-  void sameExecutorResumesOnlyAfterAllLimitsAllowItsReservation() throws Exception {
+  void onlyModelLimitControlsReservation() throws Exception {
     var provider = mock(AiProvider.class);
     var executor = new GigaChatRequestExecutor(provider, config, decisions);
     commands.dispatch(commands.offset() + 1, true, "/run", true);
@@ -51,16 +51,15 @@ class DynamicBudgetTest {
         """, snapshot, Model.LITE.id);
     var key = new GigaChatQueue.Key(id, Mode.MULTI_AGENT, Model.LITE, Purpose.TRADING, snapshot);
     var job = new GigaChatQueue.Job(key, "fixture", Instant.now().plusSeconds(60), new CompletableFuture<>());
-    for (var b : new TokenBudget[]{TokenBudget.TOTAL, TokenBudget.LITE, TokenBudget.TRADING}) {
-      assertThrows(AiDecisionService.TokenLimitException.class, () -> executor.request(job));
-      set(b, 3000);
-    }
+    db.update("insert into ai_limits values('TOTAL',0),('TRADING',0),('RESEARCH',0)");
+    assertThrows(AiDecisionService.TokenLimitException.class, () -> executor.request(job));
+    set(TokenBudget.LITE, 3000);
     verifyNoInteractions(provider);
     when(provider.promptTokens(Model.LITE, "fixture")).thenReturn(1100);
     when(provider.ask(Model.LITE, "fixture")).thenReturn(new AiProvider.Reply(200, true, "{}"));
     executor.request(job);
     assertEquals(200, decisions.used(Model.LITE.id, Purpose.TRADING));
-    set(TokenBudget.TRADING, 150);
+    set(TokenBudget.LITE, 150);
     assertThrows(AiDecisionService.TokenLimitException.class, () -> executor.request(job));
     verify(provider, times(1)).ask(any(), anyString());
     assertEquals(200, decisions.used(Model.LITE.id, Purpose.TRADING));

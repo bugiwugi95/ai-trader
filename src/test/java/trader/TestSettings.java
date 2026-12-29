@@ -20,7 +20,6 @@ public final class TestSettings {
         1000,
         Model.PRO,
         2,
-        null,
         budgets,
         budgets,
         .75,

@@ -42,9 +42,8 @@ class TradingLogicTest {
           1000,
           Model.PRO,
           2,
-          10000L,
-          Map.of(Model.LITE, 5000L, Model.PRO, 5000L),
-          Map.of(),
+          Map.of(Model.LITE, 5000L),
+          Map.of(Model.PRO, 5000L),
           .75,
           14,
           12,
@@ -265,7 +264,7 @@ class TradingLogicTest {
 
   @Test
   void strategyBudgetBoundary() {
-    when(db.queryForObject(anyString(), eq(Long.class), eq(Model.PRO.id), eq("TRADING")))
+    when(db.queryForObject(anyString(), eq(Long.class), eq(Model.PRO.id)))
         .thenReturn(3464L, 3465L);
     when(giga.ask(any(), anyString())).thenReturn(response(answer(false)));
     assertEquals(
@@ -278,7 +277,7 @@ class TradingLogicTest {
 
   @Test
   void exhausted() {
-    when(db.queryForObject(anyString(), eq(Long.class))).thenReturn(9000L);
+    when(db.queryForObject(anyString(), eq(Long.class), eq(Model.LITE.id))).thenReturn(5000L);
     assertThrows(
         IllegalStateException.class,
         () -> advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40).side());
@@ -399,7 +398,7 @@ class TradingLogicTest {
 
   @Test
   void budgetCheckedBeforeEscalation() {
-    when(db.queryForObject(anyString(), eq(Long.class))).thenReturn(8400L, 8545L);
+    when(db.queryForObject(anyString(), eq(Long.class), eq(Model.PRO.id))).thenReturn(3465L);
     when(giga.ask(any(), anyString())).thenReturn(response(answer(true)));
     assertThrows(
         IllegalStateException.class,

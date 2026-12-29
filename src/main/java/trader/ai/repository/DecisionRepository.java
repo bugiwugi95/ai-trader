@@ -42,7 +42,7 @@ public class DecisionRepository {
 
   public Map<TokenBudget, Long> limits() {
     var values = new EnumMap<TokenBudget, Long>(TokenBudget.class);
-    db.query("select budget,tokens from ai_limits", rs -> {
+    db.query("select budget,tokens from ai_limits where budget in ('LITE','MAX','ULTRA','PRO')", rs -> {
       values.put(TokenBudget.valueOf(rs.getString(1)), rs.getLong(2));
     });
     return values;
@@ -75,16 +75,9 @@ public class DecisionRepository {
       String model,
       Mode mode,
       Purpose purpose,
-      long total,
       long limit,
       int reserve,
-      java.util.UUID snapshot) {
-    return reserve(id, model, mode, purpose, total, limit, Long.MAX_VALUE, reserve, snapshot);
-  }
-
-  @Transactional
-  public OptionalLong reserve(String id, String model, Mode mode, Purpose purpose,
-      long total, long limit, long purposeLimit, int reserve, UUID snapshot) {
+      UUID snapshot) {
     if (!db.queryForObject(
         "select owner_id=? from settings where id=1 for update",
         Boolean.class,
@@ -101,17 +94,12 @@ public class DecisionRepository {
             model)) return OptionalLong.empty();
     // Telegram updates lock the same settings row. Re-read all overrides after waiting.
     var overrides = limits();
-    total = overrides.getOrDefault(TokenBudget.TOTAL, total);
-    limit = TokenBudget.role(model, purpose).map(overrides::get).orElse(limit);
-    long group = overrides.getOrDefault(TokenBudget.group(purpose), purposeLimit);
-    if (group != Long.MAX_VALUE && db.queryForObject(
-        "select coalesce(sum(coalesce(tokens,reserved)),0)" + TODAY + " and purpose=?",
-        Long.class, purpose.name()) > group - reserve) return OptionalLong.empty();
-    if (reserve < 1
-        || total < reserve
-        || limit < reserve
-        || used() > total - reserve
-        || used(model, purpose) > limit - reserve) return OptionalLong.empty();
+    limit = TokenBudget.role(model).map(overrides::get).orElse(limit);
+    if (reserve < 1 || limit < reserve) return OptionalLong.empty();
+    long charged = db.queryForObject(
+        "select coalesce(sum(coalesce(tokens,reserved)),0)" + TODAY + " and model=?",
+        Long.class, model);
+    if (charged > limit - reserve) return OptionalLong.empty();
     long key = start(id, model, mode, purpose, reserve, snapshot);
     if (mode == Mode.MULTI_AGENT && id != null)
       db.update(

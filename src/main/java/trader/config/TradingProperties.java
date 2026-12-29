@@ -15,7 +15,6 @@ public record TradingProperties(
     double usdt,
     Model single,
     int calls,
-    Long dailyTokens,
     Map<Model, Long> trading,
     Map<Model, Long> research,
     double confidence,
@@ -103,7 +102,6 @@ public record TradingProperties(
     if (!(minutes > 0
         && calls >= 1
         && calls <= 4
-        && (dailyTokens == null || dailyTokens >= 0)
         && trading.values().stream().allMatch(v -> v >= 0)
         && research.values().stream().allMatch(v -> v >= 0)
         && usdt > 0
@@ -125,15 +123,8 @@ public record TradingProperties(
       throw new IllegalArgumentException("Проверьте издержки");
   }
 
-  public long tokenLimit(Model model, Purpose purpose) {
-    return (purpose == Purpose.TRADING ? trading : research).getOrDefault(model, 0L);
-  }
-
-  public long totalLimit() {
-    long sum = 0;
-    for (var model : Model.values())
-      for (var purpose : Purpose.values()) sum = Math.addExact(sum, tokenLimit(model, purpose));
-    return dailyTokens == null ? sum : Math.min(sum, dailyTokens);
+  public long tokenLimit(Model model) {
+    return (model == Model.PRO ? research : trading).getOrDefault(model, 0L);
   }
 
   public boolean offlineDemo() {

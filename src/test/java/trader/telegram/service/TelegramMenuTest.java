@@ -82,19 +82,21 @@ class TelegramMenuTest {
   void changesPreserveCostsAndMoscowDayBoundary() {
     var purpose = TradingProperties.Purpose.TRADING;
     var model = TradingProperties.Model.LITE.id;
-    set(TokenBudget.TOTAL, 5000);
-    set(TokenBudget.TRADING, 2500);
+    for (String old : List.of("TOTAL", "TRADING", "RESEARCH")) {
+      assertFalse(new TelegramNavigation().keyboard("/budgets").toString().contains("/edit_" + old));
+      assertEquals("/budgets", commands.dispatch(commands.offset()+1, true, "/edit_" + old, true));
+    }
     set(TokenBudget.LITE, 2000);
-    var first = decisions.reserve(null, model, null, purpose, 0, 0, 1600, null).orElseThrow();
+    var first = decisions.reserve(null, model, null, purpose, 0, 1600, null).orElseThrow();
     decisions.tokens(first, 400);
-    var pending = decisions.reserve(null, model, null, purpose, 0, 0, 1600, null).orElseThrow();
-    assertTrue(decisions.reserve(null, model, null, purpose, 0, 0, 1, null).isEmpty());
+    var pending = decisions.reserve(null, model, null, purpose, 0, 1600, null).orElseThrow();
+    assertTrue(decisions.reserve(null, model, null, purpose, 0, 1, null).isEmpty());
     set(TokenBudget.LITE, 0);
-    assertTrue(decisions.reserve(null, model, null, purpose, 5000, 5000, 1, null).isEmpty());
+    assertTrue(decisions.reserve(null, model, null, purpose, 5000, 1, null).isEmpty());
     assertEquals(2000, decisions.used(model, purpose));
     decisions.tokens(pending, 100);
     set(TokenBudget.LITE, 100);
-    assertTrue(decisions.reserve(null, model, null, purpose, 0, 0, 1, null).isEmpty());
+    assertTrue(decisions.reserve(null, model, null, purpose, 0, 1, null).isEmpty());
     db.update("""
         update decisions set accounted_at=date_trunc('day',now(),'Europe/Moscow')-interval '1 second'
         where id in (?,?)

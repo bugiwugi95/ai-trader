@@ -50,7 +50,7 @@ public record SberHistory(
     try {
       var bars = history.cached(frame, from, end);
       var sessions = schedule(from, end);
-      int pageDays = frame == Frame.H1 ? 7 : frame == Frame.M15 ? 5 : 1;
+      int pageDays = frame == Frame.M1 ? 1 : 7;
       for (Instant right = end; right.isAfter(from); ) {
         var left = right.minus(Duration.ofDays(pageDays));
         if (left.isBefore(from)) left = from;
@@ -110,20 +110,23 @@ public record SberHistory(
           client.stock(
               "InstrumentsService/TradingSchedules",
               Map.of("exchange", "MOEX", "from", left.toString(), "to", right.toString()));
-      var exchange = response.required("exchanges").required(0);
-      if (!"MOEX".equals(exchange.required("exchange").asText())) throw new IllegalStateException();
+      var exchange = response.required("exchanges").valueStream()
+          .filter(e -> "MOEX".equals(e.path("exchange").asText()))
+          .findFirst().orElseThrow();
       for (var day : exchange.required("days")) {
         if (!day.required("isTradingDay").asBoolean()) continue;
         var pause = time(day, "clearingStartTime");
         var resume = time(day, "clearingEndTime");
         if ((pause == null) != (resume == null)) throw new IllegalStateException();
-        result.add(
-            new Session(
-                Instant.parse(day.required("startTime").asText()),
-                Instant.parse(day.required("endTime").asText()),
-                pause,
-                resume));
-        for (String prefix : List.of("morning", "evening")) {
+        var startTime = Instant.parse(day.required("startTime").asText());
+        var endTime = Instant.parse(day.required("endTime").asText());
+        var auctionEnd = time(day, "openingAuctionEndTime");
+        var auctionStart = time(day, "closingAuctionStartTime");
+        if (auctionEnd != null && auctionEnd.isAfter(startTime)) startTime = auctionEnd;
+        if (auctionStart != null && auctionStart.isBefore(endTime)) endTime = auctionStart;
+        if (!startTime.isBefore(endTime)) throw new IllegalStateException();
+        result.add(new Session(startTime, endTime, pause, resume));
+        for (String prefix : List.of("premarket", "evening")) {
           var start = time(day, prefix + "StartTime");
           var finish = time(day, prefix + "EndTime");
           if (start != null && finish != null) result.add(new Session(start, finish, null, null));

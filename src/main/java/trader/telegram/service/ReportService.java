@@ -83,7 +83,7 @@ public record ReportService(
       var models = gigaChat.checkModels();
       var out = new StringBuilder("Каталог GigaChat · " + date(Instant.now()) + " Самары");
       for (var b : TokenBudget.values())
-        if (b.model != null) out.append("\n").append(b.title)
+        out.append("\n").append(b.title)
             .append(models.contains(b.model.id) ? " · есть в каталоге" : " · отсутствует");
       return out + "\nБез генерации. Квота и доступ к ответам не проверялись.";
     } catch (RuntimeException unavailable) {
@@ -114,11 +114,27 @@ public record ReportService(
           .append("\nРасход ").append(count(balance.spent())).append(" · резерв ")
           .append(count(balance.reserved())).append(" · остаток ").append(count(balance.left()));
     }
-    out.append("\n\nНужны лимиты роли, направления и общий. Резерв от 1 536 токенов на запрос.")
+    out.append("\n\nСтатистика");
+    appendUsage(out, "Общий", usage, null);
+    appendUsage(out, "Торговля", usage, Purpose.TRADING);
+    appendUsage(out, "Исследования", usage, Purpose.RESEARCH);
+    out.append("\nРезерв от 1 536 токенов на запрос.")
         .append("\nСброс расхода в 01:00 Самары (00:00 МСК). Лимиты сохраняются.")
         .append("\nБаланс GigaChat неизвестен. Проверьте бесплатную квоту перед увеличением.");
     if (experiment) out.append(AiFormatter.experiment(queries.usage()));
     return out.toString();
+  }
+
+  private static void appendUsage(StringBuilder out, String title,
+      List<DecisionRepository.BudgetUsage> usage, Purpose purpose) {
+    long spent = 0, reserved = 0;
+    for (var item : usage) {
+      if (purpose != null && item.purpose() != purpose) continue;
+      spent += item.confirmed();
+      reserved += item.unknown();
+    }
+    out.append("\n").append(title).append(" · Расход ").append(count(spent))
+        .append(" · резерв ").append(count(reserved));
   }
 
   private boolean configured() {

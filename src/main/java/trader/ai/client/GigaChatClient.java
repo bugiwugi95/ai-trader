@@ -23,7 +23,7 @@ public class GigaChatClient implements AiProvider {
             .anyMatch(
                 mode ->
                     mode == TradingProperties.Mode.SINGLE || mode == TradingProperties.Mode.CASCADE)
-        && properties.trading().values().stream().anyMatch(v -> v > 0))
+        && java.util.Arrays.stream(Model.values()).anyMatch(m -> properties.tokenLimit(m) > 0))
       TradingProperties.secret("GIGACHAT_AUTH_KEY");
   }
 

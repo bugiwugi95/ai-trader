@@ -103,18 +103,22 @@ public final class GigaChatQueue {
           return;
         }
       }
+      Answer answer;
       try {
-        if (job.result.isDone()) continue;
-        if (!Instant.now().isBefore(job.expires)) throw new TimeoutException();
-        Answer answer = executor.request(job);
-        if (!Instant.now().isBefore(job.expires)) throw new TimeoutException();
+        try {
+          if (job.result.isDone()) continue;
+          if (!Instant.now().isBefore(job.expires)) throw new TimeoutException();
+          answer = executor.request(job);
+          if (!Instant.now().isBefore(job.expires)) throw new TimeoutException();
+        } finally {
+          // A completion callback can immediately submit the same key.
+          synchronized (this) {
+            keys.remove(job.key);
+          }
+        }
         job.result.complete(answer);
       } catch (Exception e) {
         job.result.completeExceptionally(e);
-      } finally {
-        synchronized (this) {
-          keys.remove(job.key);
-        }
       }
     }
   }
