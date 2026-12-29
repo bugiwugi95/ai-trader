@@ -46,8 +46,6 @@ Ultra выбирает стратегию, параметр, интервал с
 | GIGACHAT_AUTH_KEY | ключ согласованного бесплатного аккаунта |
 | AGENT_TRADING_LITE, AGENT_TRADING_ULTRA, AGENT_TRADING_MAX | отдельные лимиты торговых запросов, по умолчанию 0 |
 | AGENT_RESEARCH_PRO | отдельный лимит исследования, по умолчанию 0 |
-| AGENT_TRADING_PRO, AGENT_RESEARCH_LITE, AGENT_RESEARCH_MAX, AGENT_RESEARCH_ULTRA | для изолированного MULTI_AGENT оставить 0 |
-| AGENT_DAILYTOKENS | дополнительный общий дневной предел при необходимости |
 
 Без согласования квоты оставляйте все лимиты нулевыми. Граница суток по Москве. Не передавайте ключи в аргументах, выводе CI, истории Git или отчётах.
 

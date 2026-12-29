@@ -79,7 +79,7 @@ public record Agents(
         Model.ULTRA,
         AgentRole.TRADER,
         Proposal.class,
-        "Выбери только из candidates. v1 LONG, v2 SHORT. Для CLOSE используй open. Выбери час МСК из hours. Без преимущества HOLD: spec.id=NO_TRADE, version=1, value=0. Даже для HOLD 0<low<=high, hourMsk из контекста. "
+        "Выбери доступный frame из market.frames. Вход только из candidates. v1 LONG, v2 SHORT. Для CLOSE используй open. Выбери час МСК из hours. Без преимущества HOLD: spec.id=NO_TRADE, version=1, value=0. Даже для HOLD 0<low<=high, hourMsk из контекста. "
             + "{spec:{id:стратегия,version:1|2,value:int},frame:M1|M5|M15|H1,action:OPEN_LONG|OPEN_SHORT|CLOSE|HOLD,"
             + "low:цена,high:цена,seconds:30..3600,hourMsk:0..23}",
         context,

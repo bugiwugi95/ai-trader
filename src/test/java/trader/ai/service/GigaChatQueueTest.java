@@ -51,6 +51,17 @@ class GigaChatQueueTest {
   }
 
   @Test
+  void completionCanSubmitSameKeyAfterWorkerReleasesIt() throws Exception {
+    var key = key(Purpose.TRADING);
+    var end = Instant.now().plusSeconds(10);
+    var next = queue.submit(key, "first", end)
+        .thenCompose(answer -> queue.submit(key, "second", end));
+    release.countDown();
+    next.get(3, TimeUnit.SECONDS);
+    assertEquals(List.of("first", "second"), calls);
+  }
+
+  @Test
   void failedCountDoesNotReserveOrGenerate() {
     var provider = mock(AiProvider.class);
     when(provider.promptTokens(Model.PRO, "test")).thenThrow(new IllegalStateException());
