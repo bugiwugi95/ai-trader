@@ -61,14 +61,18 @@ public class ResearchRepository {
     }
   }
 
-  @Transactional
-  public UUID save(Experiment experiment, List<Result> results) {
-    var data = experiment.data();
+  public String storeDataset(Dataset data) {
     var key = digest(json(data));
-    UUID id = UUID.randomUUID();
     db.update("""
         insert into research_datasets values(?,'SBER',?,?,?::jsonb) on conflict do nothing
-        """, key, data.frame().name(), data.source(), json(data.bars()));
+        """, key, data.frame().name(),data.source(),json(data.bars()));
+    return key;
+  }
+
+  @Transactional
+  public UUID save(Experiment experiment, List<Result> results) {
+    var key = storeDataset(experiment.data());
+    UUID id = UUID.randomUUID();
     db.update("insert into research_hypotheses(id,hypothesis) values(?,?)", id, experiment.hypothesis());
     for (var result : results) {
       var spec = result.spec();
@@ -82,6 +86,9 @@ public class ResearchRepository {
           json(result.trades()), spec.id().name(), spec.version()) != 1)
         throw new IllegalStateException("Нет разрешения на исследование");
     }
+    if (experiment.snapshot()!=null)
+      db.update("insert into agent_experiments(snapshot,hypothesis,step) values(?,?,?)",
+          experiment.snapshot(),id,experiment.step());
     return id;
   }
 }

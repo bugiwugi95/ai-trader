@@ -7,8 +7,8 @@ import trader.config.TradingProperties.*;
 import trader.market.SberMarket.Frame;
 import trader.research.StrategyRegistry.*;
 
-public record TradingPlan(UUID id, long version, UUID snapshot, String symbol, Proposal proposal, long evidenceId,
-    String entry, String exit, String cancel, Instant expires, Limits limits, int maxExecutions) {
+public record TradingPlan(UUID id, long version, UUID snapshot, String symbol, Proposal proposal, long evidenceId, long confirmationId,
+    String entry, String exit, String cancel, Instant expires, Limits limits, int maxExecutions, boolean paper) {
   public enum State {
     DRAFT, REVIEW, APPROVED, ACTIVE, TRIGGERED, EXECUTED, REJECTED, EXPIRED, INVALIDATED, CANCELLED
   }
@@ -22,15 +22,16 @@ public record TradingPlan(UUID id, long version, UUID snapshot, String symbol, P
   public record Limits(double position, double dailyLoss, double drawdown, double stopLoss,
       double takeProfit, double fee, double slippage) {}
   public record Proposal(Spec spec, Frame frame, TradeAction action, BigDecimal low, BigDecimal high,
-      int seconds) {
+      int seconds, int hourMsk) {
     public Proposal {
-      if (action == TradeAction.OPEN_SHORT || seconds < 30 || seconds > 900
+      if (hourMsk<0 || hourMsk>23 || seconds < 30 || seconds > 3600
+          || (action==TradeAction.OPEN_SHORT || action==TradeAction.OPEN_LONG) && action!=spec.action()
           || low.signum() <= 0 || low.compareTo(high) > 0 || high.compareTo(BigDecimal.valueOf(1e9)) > 0
           || low.scale() > 9 || high.scale() > 9 || low.scale() < -9 || high.scale() < -9
           || (spec.id() == Id.NO_TRADE) != (action == TradeAction.HOLD))
         throw new IllegalArgumentException();
     }
-    boolean includes(BigDecimal price) {
+    public boolean includes(BigDecimal price) {
       return low.compareTo(price) <= 0 && high.compareTo(price) >= 0;
     }
   }

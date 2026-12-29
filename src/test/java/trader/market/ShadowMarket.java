@@ -6,6 +6,7 @@ import trader.TestSettings;
 import trader.market.SberMarket.*;
 
 public class ShadowMarket {
+  public boolean shorted;
   public final SberMarket market = new SberMarket(e -> {}, TestSettings.stock());
 
   public void disconnect() { market.disconnected(); }
@@ -16,7 +17,7 @@ public class ShadowMarket {
     for (var frame : List.of(Frame.M1,Frame.M5)) {
       var bars = new ArrayList<Bar>();
       long end = at.getEpochSecond()/frame.seconds()*frame.seconds();
-      for (int i=40;i>0;i--) bars.add(new Bar(end-i*frame.seconds(),301-i,100));
+      for (int i=40;i>0;i--) bars.add(new Bar(end-i*frame.seconds(),shorted ? 299+i : 301-i,100));
       market.merge(frame,bars,at);
     }
   }

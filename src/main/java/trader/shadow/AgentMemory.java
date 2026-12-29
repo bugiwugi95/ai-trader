@@ -17,7 +17,8 @@ import trader.research.StrategyRegistry.*;
 public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
   record Snapshot(UUID id, Instant captured, long generation, String event, View market, Portfolio portfolio) {}
   record Evidence(long result, Spec spec, Frame frame, java.math.BigDecimal profit, int trades,
-      java.math.BigDecimal drawdown) {}
+      java.math.BigDecimal drawdown, String dataset, List<Integer> hours, boolean approved,
+      Instant first, Instant last) {}
 
   String json(Object value) { return JsonWriter.write(mapper, value); }
 
@@ -37,7 +38,7 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
   void begin(Snapshot s, AgentRole role, Model model, Object skills, Instant until) {
     db.update("""
         insert into agent_memory(snapshot,role,model,prompt_version,skills,facts,generation,expires)
-        values(?,?,?,1,?::jsonb,?::jsonb,?,?)
+        values(?,?,?,2,?::jsonb,?::jsonb,?,?)
         """, s.id(), role.name(), model.id, json(skills), json(s), s.generation(), Timestamp.from(until));
   }
 
@@ -62,7 +63,9 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
   List<Evidence> evidence() {
     return db.query("""
         select b.id,b.parameters->'spec',d.timeframe,b.metrics->>'profit',b.metrics->>'trades',
-          b.metrics->>'drawdownPct'
+          b.metrics->>'drawdownPct',b.dataset,
+          array(select key::int from jsonb_each(b.windows) where (value->>'profit')::numeric>0),
+          v.admission='APPROVED',d.bars->0->>'start',d.bars->-1->>'start'
         from backtest_results b join research_hypotheses h on h.id=b.hypothesis_id
         join research_datasets d on d.digest=b.dataset
         join strategy_versions v using(strategy_id,version)
@@ -74,10 +77,12 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
           and d.source='TINVEST:SBER' and d.symbol='SBER' and v.admission<>'BLOCKED'
         order by b.id desc limit 6
         """, (rs,i) -> new Evidence(rs.getLong(1), read(rs.getString(2), Spec.class),
-            Frame.valueOf(rs.getString(3)), rs.getBigDecimal(4), rs.getInt(5), rs.getBigDecimal(6)));
+            Frame.valueOf(rs.getString(3)), rs.getBigDecimal(4), rs.getInt(5), rs.getBigDecimal(6),
+            rs.getString(7),List.of((Integer[])rs.getArray(8).getArray()),rs.getBoolean(9),
+            Instant.parse(rs.getString(10)),Instant.parse(rs.getString(11))));
   }
 
-  List<Map<String,Object>> previousTests() {
+  public List<Map<String,Object>> previousTests() {
     return db.queryForList("""
         select b.strategy_id, b.parameters#>>'{spec,value}' as parameter, b.review_status,
           b.metrics->>'profit' as profit,b.metrics->>'trades' as trades,
@@ -94,11 +99,38 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
 
   List<Map<String,Object>> performance() {
     return db.queryForList("""
-        select plan#>>'{proposal,spec,id}' as strategy, state, reason, round(net,2) as net,
-          extract(hour from entered at time zone 'Europe/Moscow') as hour_msk
-        from shadow_plans where finished between statement_timestamp()-interval '30 days'
-          and statement_timestamp() order by version desc limit 6
+        select strategy,state,reason,net,extract(hour from at_time at time zone 'Europe/Moscow') as hour_msk
+        from (
+          select plan#>>'{proposal,spec,id}' as strategy,state,reason,round(net,2) as net,finished as at_time
+            from shadow_plans where finished is not null and reason is distinct from 'PAPER'
+          union all
+          select strategy_version,'PAPER',exit_reason,round(realized,2),at_time from orders where realized is not null
+        ) recent where at_time between statement_timestamp()-interval '30 days'
+          and statement_timestamp() order by at_time desc limit 6
         """);
+  }
+
+  void compact() {
+    db.update("""
+        with old as (select snapshot,role from agent_memory a
+          where expires < now()-interval '30 days' and role='OBSERVER'
+          order by expires limit 500 for update skip locked),
+        removed as (delete from agent_memory a using old o where a.snapshot=o.snapshot and a.role=o.role
+          returning (started at time zone 'Europe/Moscow')::date as day,a.role,trust)
+        insert into agent_daily select day,role,trust,count(*) from removed group by day,role,trust
+        on conflict(day,role,trust) do update set count=agent_daily.count+excluded.count
+        """);
+    db.update("""
+        update agent_memory set facts='{}' where (snapshot,role) in (
+          select snapshot,role from agent_memory a where expires<now()-interval '30 days'
+            and facts<>'{}' and role<>'OBSERVER'
+            and not exists(select from shadow_plans p where p.snapshot=a.snapshot)
+          order by expires limit 200)
+        """);
+  }
+
+  public boolean hasWindow(int hour) {
+    return evidence().stream().anyMatch(e -> e.approved() && e.hours().contains(hour));
   }
 
   public String status() {
@@ -115,7 +147,7 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
         } + " " + Objects.toString(rs.getString(3),rs.getString(2)) + (rs.getBoolean(8) ? " (истекло)" : ""));
     lines.addAll(db.queryForList("""
         select concat('План v',version,' · ',plan#>>'{proposal,action}',' ',plan#>>'{proposal,frame}',
-          ' ',state,' ',reason,' ',round(net,2)) from shadow_plans order by version desc limit 1
+          ' ',plan#>>'{proposal,hourMsk}', 'ч МСК ',state,' ',reason,' ',round(net,2)) from shadow_plans order by version desc limit 1
         """, String.class));
     return lines.isEmpty() ? "Нет наблюдений или свежих данных" : String.join("\n",lines)
         .replace("&","&amp;").replace("<","&lt;").replace(">","&gt;");

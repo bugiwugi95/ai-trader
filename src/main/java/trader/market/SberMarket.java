@@ -32,10 +32,10 @@ public final class SberMarket {
   }
 
   public record Event(Type type, Instant at, Frame frame, double price) {}
-  record Bar(long start, double close, long volume, double high) {
-    Bar(long start, double close, long volume) { this(start, close, volume, close); }
+  record Bar(long start, double close, long volume, double high, double low) {
+    Bar(long start, double close, long volume) { this(start, close, volume, close, close); }
     Bar {
-      if (start < 0 || !Double.isFinite(close) || close <= 0 || volume < 0 || !Double.isFinite(high) || high < close)
+      if (start < 0 || !Double.isFinite(close) || close <= 0 || volume < 0 || !Double.isFinite(high) || high < close || !(low>0 && low<=close))
         throw new IllegalArgumentException("Некорректная свеча");
     }
   }
@@ -87,7 +87,7 @@ public final class SberMarket {
     events.publishEvent(new Event(Type.PRICE_UPDATED, q.at(), null, q.price()));
   }
 
-  synchronized Quote current(Instant now) {
+  public synchronized Quote current(Instant now) {
     if (trading(now) && last != null && now.isBefore(last.at().plusSeconds(60))) return last;
     if (!stale) {
       interrupted = now;
@@ -186,7 +186,7 @@ public final class SberMarket {
       Instant now) {
     var data = view(now).frames().get(frame);
     if (data == null) throw new IllegalStateException();
-    var highs = history.get(frame).values().stream().map(Bar::high).toList();
+    var highs = history.get(frame).values().stream().map(spec.shorted() ? Bar::low : Bar::high).toList();
     return trader.research.StrategyRegistry.signal(spec, data, highs);
   }
 

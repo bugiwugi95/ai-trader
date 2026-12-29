@@ -21,6 +21,11 @@ class SberHistoryTest {
           .put("time",Instant.ofEpochSecond(i*60L).toString()).put("volume","10");
       for (String column : List.of("open","high","low","close")) bar.putObject(column).put("units","300");
     }
+    var schedule = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+    schedule.putArray("exchanges").addObject().put("exchange","MOEX").putArray("days").addObject()
+        .put("isTradingDay",true).put("startTime",Instant.EPOCH.toString())
+        .put("endTime",Instant.ofEpochSecond(180*60L).toString());
+    when(api.stock(eq("InstrumentsService/TradingSchedules"),any())).thenReturn(schedule);
     when(api.stock(eq("MarketDataService/GetCandles"),any())).thenReturn(response);
     var history = new SberHistory(api,"");
     var end = Instant.ofEpochSecond(180*60L);
@@ -29,6 +34,15 @@ class SberHistoryTest {
     assertEquals("TINVEST:SBER",data.source());
     candles.remove(0);
     assertThrows(java.io.IOException.class,() -> history.load(end));
+  }
+
+  @Test
+  void ignoresClosedSessionsButFindsHolesWithinTradingHours() {
+    var t=Instant.EPOCH;
+    var sessions=List.of(new SberHistory.Session(t,t.plusSeconds(300),t.plusSeconds(60),t.plusSeconds(180)),
+        new SberHistory.Session(t.plusSeconds(86400),t.plusSeconds(86520),null,null));
+    assertEquals(List.of(t,t.plusSeconds(180),t.plusSeconds(240),t.plusSeconds(86400),t.plusSeconds(86460)),
+        SberHistory.missing(Map.of(),SberMarket.Frame.M1,t,t.plusSeconds(86520),sessions));
   }
 
   @Test

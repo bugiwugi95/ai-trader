@@ -149,7 +149,7 @@ public class TradingEngine {
     var data = snapshot.data();
     if (mode == Mode.MULTI_AGENT)
       return new Result(id, market.symbol(), market.currency(), snapshot.time(), data, Side.HOLD,
-          "Shadow · см. /agents", "Ожидание", Balance.of(portfolio), false);
+          "MULTI_AGENT · см. /agents", "Ожидание", Balance.of(portfolio), false);
     if (portfolio.candle() > snapshot.time()) {
       return previousResult(id, market, snapshot, portfolio);
     }

@@ -26,6 +26,7 @@ public final class GigaChatQueue {
   private final Set<Key> keys = new HashSet<>();
   private Thread worker;
   private boolean closed;
+  private int tradingStreak;
 
   public GigaChatQueue(AiProvider provider, TradingProperties properties, DecisionRepository decisions) {
     this.provider = provider;
@@ -72,7 +73,9 @@ public final class GigaChatQueue {
     while (true) {
       Job job;
       synchronized (this) {
-        job = trading.isEmpty() ? research.poll() : trading.poll();
+        boolean serveResearch = !research.isEmpty() && (trading.isEmpty() || tradingStreak>=4);
+        job = serveResearch ? research.poll() : trading.poll();
+        tradingStreak = serveResearch || job==null ? 0 : Math.min(4,tradingStreak+1);
         if (job == null) {
           worker = null;
           return;
@@ -96,8 +99,14 @@ public final class GigaChatQueue {
 
   private Answer request(Job job) throws TimeoutException {
     Key k = job.key;
+    if (properties.tokenLimit(k.model,k.purpose)<RESERVE || properties.totalLimit()<RESERVE)
+      throw new AiDecisionService.TokenLimitException();
+    if (k.mode==Mode.MULTI_AGENT && (decisions.used() > properties.totalLimit()-RESERVE
+        || decisions.used(k.model.id,k.purpose)>properties.tokenLimit(k.model,k.purpose)-RESERVE))
+      throw new AiDecisionService.TokenLimitException();
     int reserve = k.mode == Mode.MULTI_AGENT
-        ? Math.max(RESERVE, job.prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 512) : RESERVE;
+        ? Math.max(RESERVE, Math.addExact(provider.promptTokens(k.model,job.prompt),512)) : RESERVE;
+    if (job.result.isDone() || !Instant.now().isBefore(job.expires)) throw new TimeoutException();
     long id = decisions.reserve(k.portfolio, k.model.id, k.mode, k.purpose, properties.totalLimit(),
         properties.tokenLimit(k.model, k.purpose), reserve, k.snapshot)
         .orElseThrow(AiDecisionService.TokenLimitException::new);

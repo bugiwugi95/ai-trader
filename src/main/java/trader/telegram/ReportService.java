@@ -22,6 +22,7 @@ record ReportService(
     TradingScheduler scheduler,
     DecisionRepository decisions,
     trader.shadow.AgentMemory memory,
+    @org.springframework.beans.factory.annotation.Value("${agent.multi-paper:false}") boolean multiPaper,
     PortfolioReportService portfolioReports) {
   boolean notificationsEnabled() {
     return cycles.notificationsEnabled();
@@ -65,9 +66,7 @@ record ReportService(
                             properties.confidence(),
                             properties.demo()))
                 .orElse("🤖 Решения ИИ\nПервого анализа ещё не было.");
-        case "/agents" -> "MULTI_AGENT · Shadow " + (!properties.demo() && properties.modes().contains(Mode.MULTI_AGENT)
-            && properties.markets().contains(Market.STOCK) && portfolios.running() ? "включён" : "выключен")
-            + "\n" + memory.status() + budgets(decisions.budgets());
+        case "/agents" -> agents() + budgets(decisions.budgets());
         case "/tokens" -> {
           var last = cycles.latest();
           var usage = decisions.budgets();
@@ -90,6 +89,26 @@ record ReportService(
     } catch (DataAccessException e) {
       return "⚠️ База данных недоступна. Повторите запрос позже.";
     }
+  }
+
+  private String agents() {
+    boolean configured = properties.modes().contains(Mode.MULTI_AGENT) && properties.markets().contains(Market.STOCK);
+    var mode = multiPaper ? "Paper" : "Shadow";
+    var result = "MULTI_AGENT · "+mode+" "+(!properties.demo() && configured && portfolios.running()
+        ? "включён" : "выключен")+"\n"+memory.status();
+    if (configured) {
+      var p = portfolios.load(properties.id(Market.STOCK,Mode.MULTI_AGENT));
+      if (multiPaper && p.qty().signum()==0 && !memory.hasWindow(
+          java.time.ZonedDateTime.now(java.time.ZoneId.of("Europe/Moscow")).getHour()))
+        result+="\nНет допущенного интервала на текущий час МСК";
+      result += "\n"+p.positionSide()+" · "+quantity(p.qty())+" акций · вход "+amount(p.entry())
+          +"\nКапитал "+amount(p.equity())+" · свободно "+amount(p.cash())
+          +"\nОбеспечение "+amount(p.collateral())+" · долг "+amount(p.liability())
+          +"\nPnL открытый "+signed(p.unrealized())+" · закрытый "+signed(p.realized());
+    }
+    for (var test : memory.previousTests())
+      result += "\n"+test.get("strategy_id")+" "+test.get("phase")+" · "+test.get("profit")+" ₽";
+    return result;
   }
 
   private String budgets(List<DecisionRepository.BudgetUsage> usage) {

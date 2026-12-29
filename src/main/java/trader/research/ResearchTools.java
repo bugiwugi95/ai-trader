@@ -18,7 +18,10 @@ public final class ResearchTools {
     this.engine = new Backtester(settings);
   }
 
-  public record Experiment(String hypothesis, Dataset data, int capital) {
+  public String storeDataset(Dataset data) { return repository.storeDataset(data); }
+
+  public record Experiment(String hypothesis, Dataset data, int capital, UUID snapshot,int step) {
+    public Experiment(String hypothesis,Dataset data,int capital) { this(hypothesis,data,capital,null,0); }
     public Experiment {
       if (hypothesis.isBlank() || hypothesis.length() > 500)
         throw new IllegalArgumentException("Гипотеза");

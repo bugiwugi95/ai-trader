@@ -46,6 +46,19 @@ class GigaChatQueueTest {
   }
 
   @Test
+  void waitingResearchGetsATurnAfterFourTradingCalls() throws Exception {
+    var end=Instant.now().plusSeconds(10);
+    var all=new ArrayList<CompletableFuture<?>>();
+    all.add(queue.submit(key(Purpose.TRADING),"first",end));
+    assertTrue(started.await(2,TimeUnit.SECONDS));
+    all.add(queue.submit(key(Purpose.RESEARCH),"pro",end));
+    for (int i=0;i<6;i++) all.add(queue.submit(key(Purpose.TRADING),"trade",end));
+    release.countDown();
+    CompletableFuture.allOf(all.toArray(CompletableFuture[]::new)).get(3,TimeUnit.SECONDS);
+    assertEquals(4,calls.indexOf("pro"));
+  }
+
+  @Test
   void planningPassesQueuedObservation() throws Exception {
     var end = Instant.now().plusSeconds(10);
     var first = queue.submit(key(Purpose.RESEARCH),"running",end);

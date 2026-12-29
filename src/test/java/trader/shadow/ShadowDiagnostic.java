@@ -37,7 +37,7 @@ class ShadowDiagnostic {
     var memory = beans.memory();
     var agents = new Agents(memory,beans.catalog(),new GigaChatQueue(provider,cfg,beans.decisions()),
         cfg,beans.decisions(),beans.tools(),fixture.market);
-    var shadow = new ShadowBook(memory,cfg,book.portfolios(),book.registry(),fixture.market,book.risk(),book.paper());
+    var shadow = new ShadowBook(memory,cfg,book.portfolios(),book.registry(),fixture.market,book.risk(),book.paper(),false);
     book.portfolios().init(shadow.portfolio(),100000,Mode.MULTI_AGENT);
     var bars = new ArrayList<Candle>();
     for (int i=0;i<180;i++) bars.add(new Candle(Instant.ofEpochSecond(i*60L),200+i,201+i,200+i,201+i,100));

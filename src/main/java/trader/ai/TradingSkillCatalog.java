@@ -33,10 +33,17 @@ public final class TradingSkillCatalog {
     }
   }
 
+  public int version(String id) {
+    return switch (id) {
+      case "risk-management", "strategy-selection" -> 2;
+      default -> 1;
+    };
+  }
+
   public Skill load(String id, int version, AgentRole role) throws IOException {
     var hash = hashes.get(id + " " + version);
     if (hash == null) throw new IllegalArgumentException("Навык или версия не разрешены");
-    var skill = verify(id, version, hash, read(id + ".md"));
+    var skill = verify(id, version, hash, read(id + (version==1 ? "" : "-v"+version) + ".md"));
     if (!skill.roles.contains(role)) throw new IllegalArgumentException("Роль не разрешена");
     return skill;
   }

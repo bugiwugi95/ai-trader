@@ -20,7 +20,7 @@ class ContractTest {
   void shortNeverAccepted() {
     assertThrows(Exception.class,() -> Agents.parse("""
         {"spec":{"id":"BREAKOUT","version":1,"value":5},"action":"OPEN_SHORT","frame":"M1",
-         "low":299,"high":301,"seconds":180}
+         "low":299,"high":301,"seconds":180,"hourMsk":10}
         """,Proposal.class));
   }
 }

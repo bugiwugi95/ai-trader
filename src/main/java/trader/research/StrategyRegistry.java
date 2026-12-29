@@ -18,7 +18,7 @@ public final class StrategyRegistry {
       Status status, String entry, String exit, String cancel) {
     public boolean eligible(Frame frame, Regime regime, PositionSide side) {
       return status == Status.APPROVED && frames.contains(frame) && regimes.contains(regime)
-          && directions.contains(side) && side != PositionSide.SHORT;
+          && directions.contains(side);
     }
   }
 
@@ -36,9 +36,22 @@ public final class StrategyRegistry {
           "RSI от 50 или возврат к медленной EMA", "Выход из диапазона или сигнал устарел"),
       new Definition(Id.BREAKOUT, 1, "lookback", 5, 60, 20, ALL, Set.of(Regime.EXPANSION),
           LONG, Status.RESEARCH_ONLY, "Закрытие выше максимума N предыдущих свечей",
-          "Закрытие ниже быстрой EMA", "Пробой отменён или сигнал устарел"));
+          "Закрытие ниже быстрой EMA", "Пробой отменён или сигнал устарел"),
+      new Definition(Id.TREND_FOLLOWING, 2, "minSpreadBps", 0, 200, 0, ALL, Set.of(Regime.TREND),
+          Set.of(PositionSide.SHORT), Status.RESEARCH_ONLY, "ALGO SELL и спред вниз", "ALGO BUY", "Смена режима"),
+      new Definition(Id.MEAN_REVERSION, 2, "entryRsi", 10, 40, 30, ALL, Set.of(Regime.RANGE),
+          Set.of(PositionSide.SHORT), Status.RESEARCH_ONLY, "RSI от 100 минус порог, цена выше EMA",
+          "RSI до 50 или возврат к EMA", "Смена режима"),
+      new Definition(Id.BREAKOUT, 2, "lookback", 5, 60, 20, ALL, Set.of(Regime.EXPANSION),
+          Set.of(PositionSide.SHORT), Status.RESEARCH_ONLY, "Закрытие ниже минимума N свечей",
+          "Закрытие выше быстрой EMA", "Смена режима"));
 
   public record Spec(Id id, int version, int value) {
+    public boolean shorted() { return definition(id,version).directions.contains(PositionSide.SHORT); }
+    public Side opening() { return shorted() ? Side.SELL : Side.BUY; }
+    public Side closing() { return shorted() ? Side.BUY : Side.SELL; }
+    public TradeAction action() { return shorted() ? TradeAction.OPEN_SHORT : TradeAction.OPEN_LONG; }
+
     public Spec {
       var d = definition(id, version);
       if (d.status == Status.BLOCKED || value < d.minimum || value > d.maximum)
@@ -52,7 +65,20 @@ public final class StrategyRegistry {
   }
 
   // The caller supplies only completed history. Regime tags guide future selection, not fitting.
-  public static Side signal(Spec spec, TechnicalIndicators data, List<Double> highs) {
+  public static Side signal(Spec spec, TechnicalIndicators data, List<Double> extremes) {
+    if (spec.shorted()) return switch (spec.id) {
+      case NO_TRADE -> Side.HOLD;
+      case TREND_FOLLOWING -> data.side()==Side.SELL
+          && (1-data.fast()/data.slow())*10000 < spec.value ? Side.HOLD : data.side();
+      case MEAN_REVERSION -> data.rsi()>=100-spec.value && data.price()>data.slow() ? Side.SELL
+          : data.rsi()<=50 || data.price()<=data.slow() ? Side.BUY : Side.HOLD;
+      case BREAKOUT -> {
+        int end = extremes.size()-1;
+        if (end<spec.value) yield Side.HOLD;
+        double low = Collections.min(extremes.subList(end-spec.value,end));
+        yield data.price()<low ? Side.SELL : data.price()>data.fast() ? Side.BUY : Side.HOLD;
+      }
+    };
     return switch (spec.id) {
       case NO_TRADE -> Side.HOLD;
       case TREND_FOLLOWING -> data.side() == Side.BUY
@@ -60,9 +86,9 @@ public final class StrategyRegistry {
       case MEAN_REVERSION -> data.rsi() <= spec.value && data.price() < data.slow() ? Side.BUY
           : data.rsi() >= 50 || data.price() >= data.slow() ? Side.SELL : Side.HOLD;
       case BREAKOUT -> {
-        int end = highs.size() - 1;
+        int end = extremes.size() - 1;
         if (end < spec.value) yield Side.HOLD;
-        double high = highs.subList(end - spec.value, end).stream()
+        double high = extremes.subList(end - spec.value, end).stream()
             .mapToDouble(Double::doubleValue).max().orElseThrow();
         yield data.price() > high ? Side.BUY : data.price() < data.fast() ? Side.SELL : Side.HOLD;
       }

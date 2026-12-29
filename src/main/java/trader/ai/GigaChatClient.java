@@ -50,6 +50,18 @@ public class GigaChatClient implements AiProvider {
     expires = until;
   }
 
+  @Override
+  public synchronized int promptTokens(Model model, String prompt) {
+    if (System.currentTimeMillis()+60000>=expires) refresh();
+    if (!available.contains(model.id)) throw new IllegalStateException();
+    var count = httpClient.request("https://api.giga.chat/v1/tokens/count",
+        Map.of("model",model.id,"input",List.of(prompt)), "Authorization","Bearer "+token)
+        .required(0).required("tokens");
+    if (!count.isIntegralNumber() || !count.canConvertToInt() || count.intValue()<1)
+      throw new IllegalStateException("Нет оценки токенов");
+    return count.intValue();
+  }
+
   public synchronized Reply ask(Model model, String prompt) {
     try {
       if (System.currentTimeMillis() + 60000 >= expires) refresh();

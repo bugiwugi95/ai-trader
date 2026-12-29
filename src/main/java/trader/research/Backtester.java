@@ -67,7 +67,7 @@ public final class Backtester {
     if (capital < 1 || capital > 100_000_000 || range.until > data.bars.size()
         || !StrategyRegistry.definition(spec.id(), spec.version()).frames().contains(data.frame))
       throw new IllegalArgumentException("Капитал, интервал или таймфрейм");
-    var run = new Simulation(capital);
+    var run = new Simulation(capital,spec);
     int warmup = Math.max(settings.rsi() + 1, settings.slow() + settings.signal());
     for (int i = range.from; i < range.until; i++) {
       var bar = data.bars.get(i);
@@ -77,7 +77,7 @@ public final class Backtester {
         var prefix = data.bars.subList(Math.max(0, i - 128), i);
         var prices = prefix.stream().map(Candle::close).toList();
         signal = StrategyRegistry.signal(spec, TechnicalIndicators.of(prices, settings),
-            prefix.stream().map(Candle::high).toList());
+            prefix.stream().map(spec.shorted() ? Candle::low : Candle::high).toList());
       }
       run.step(bar, signal, i == range.until - 1);
     }
@@ -88,11 +88,14 @@ public final class Backtester {
     final Portfolio p;
     final List<Trade> trades = new ArrayList<>();
     BigDecimal maxDrawdown = ZERO;
-    Portfolio.OrderFill buy;
-    BigDecimal buySlip;
+    Portfolio.OrderFill entryFill;
+    BigDecimal entrySlip;
     Instant entered;
 
-    Simulation(int capital) {
+    final Spec spec;
+
+    Simulation(int capital, Spec spec) {
+      this.spec = spec;
       p = new Portfolio(capital);
     }
 
@@ -104,35 +107,42 @@ public final class Backtester {
     void step(Candle bar, Side signal, boolean last) {
       LocalDate day = bar.start.atZone(MSK).toLocalDate();
       mark(bar.open, day);
-      if (buy != null) {
+      if (entryFill != null) {
         String limit = risk.limit(p);
-        if (!limit.isEmpty() || signal == Side.SELL)
+        if (!limit.isEmpty() || signal == spec.closing())
           sell(bar, bar.open, limit.isEmpty() ? "SIGNAL" : limit);
-      } else if (signal == Side.BUY) {
+      } else if (signal == spec.opening()) {
         double qty = risk.size(p, Market.STOCK, Side.BUY);
         if (qty > 0) {
           entered = bar.start;
-          buy = paper.execute(Side.BUY, qty, p.mark());
-          buySlip = buy.price().subtract(p.mark()).multiply(valueOf(qty));
-          p.apply(Side.BUY, buy);
+          entryFill = paper.execute(spec.opening(), qty, p.mark());
+          entrySlip = entryFill.price().subtract(p.mark()).abs().multiply(valueOf(qty));
+          p.apply(spec.action(), entryFill);
           mark(bar.open, day);
         }
       }
-      if (buy != null) {
+      if (entryFill != null) {
         // Adverse move first. A gap was handled at open. Fill at the first risk boundary.
         var qty = p.qty();
         BigDecimal stop = p.entry().multiply(ONE.subtract(valueOf(settings.stopLoss())));
         BigDecimal floor = p.peak().multiply(ONE.subtract(valueOf(settings.drawdown())))
             .max(p.opening().multiply(ONE.subtract(valueOf(settings.dailyLoss()))));
-        stop = stop.max(floor.subtract(p.cash()).divide(qty, DECIMAL128));
-        BigDecimal target = p.entry().multiply(ONE.add(valueOf(settings.takeProfit())));
-        if (valueOf(bar.low).compareTo(stop) <= 0)
-          sell(bar, Math.min(bar.open, stop.doubleValue()), "STOP");
+        boolean shorted = p.shorted();
+        if (shorted) {
+          stop = p.entry().multiply(ONE.add(valueOf(settings.stopLoss())))
+              .min(p.mark().add(p.equity().subtract(floor).divide(qty,DECIMAL128)));
+        } else stop = stop.max(floor.subtract(p.cash()).divide(qty, DECIMAL128));
+        BigDecimal target = p.entry().multiply(ONE.add(valueOf(shorted ? -settings.takeProfit() : settings.takeProfit())));
+        double adverse = shorted ? bar.high : bar.low;
+        double favorable = shorted ? bar.low : bar.high;
+        if (shorted ? valueOf(adverse).compareTo(stop)>=0 : valueOf(adverse).compareTo(stop)<=0)
+          sell(bar, shorted ? Math.max(bar.open,stop.doubleValue()) : Math.min(bar.open,stop.doubleValue()), "STOP");
         else {
-          mark(bar.low, day);
-          if (valueOf(bar.high).compareTo(target) >= 0) sell(bar, target.doubleValue(), "TARGET");
+          mark(adverse, day);
+          if (shorted ? valueOf(favorable).compareTo(target)<=0 : valueOf(favorable).compareTo(target)>=0)
+            sell(bar,target.doubleValue(),"TARGET");
           else {
-            mark(bar.high, day);
+            mark(favorable, day);
             mark(bar.close, day);
             String limit = risk.limit(p);
             if (!limit.isEmpty() || last) sell(bar, bar.close, last ? "END" : limit);
@@ -145,13 +155,14 @@ public final class Backtester {
     void sell(Candle bar, double raw, String reason) {
       LocalDate day = bar.start.atZone(MSK).toLocalDate();
       mark(raw, day);
-      var fill = paper.execute(Side.SELL, buy.qty(), p.mark());
-      var fees = buy.fee().add(fill.fee());
-      var net = fill.price().subtract(buy.price()).multiply(p.qty()).subtract(fees);
-      var slip = buySlip.add(p.mark().subtract(fill.price()).multiply(p.qty()));
-      trades.add(new Trade(entered, bar.start, buy.qty(), buy.price(), fill.price(), net, fees, slip, reason));
-      p.apply(Side.SELL, fill);
-      buy = null;
+      var fill = paper.execute(spec.closing(), entryFill.qty(), p.mark());
+      var fees = entryFill.fee().add(fill.fee());
+      var delta = fill.price().subtract(entryFill.price());
+      var net = (p.shorted() ? delta.negate() : delta).multiply(p.qty()).subtract(fees);
+      var slip = entrySlip.add(p.mark().subtract(fill.price()).abs().multiply(p.qty()));
+      trades.add(new Trade(entered, bar.start, entryFill.qty(), entryFill.price(), fill.price(), net, fees, slip, reason));
+      p.apply(TradeAction.CLOSE, fill);
+      entryFill = null;
       mark(raw, day);
     }
 

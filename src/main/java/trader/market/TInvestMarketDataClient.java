@@ -113,7 +113,7 @@ public final class TInvestMarketDataClient implements MarketDataProvider {
           if (bars.size() >= 2500) throw new IllegalStateException("Слишком много свечей");
           bars.add(new Bar(Instant.parse(bar.required("time").asText()).getEpochSecond(),
               price(bar.required("close")),
-              bar.required("volume").asLong(-1), price(bar.required("high"))));
+              bar.required("volume").asLong(-1), price(bar.required("high")), price(bar.required("low"))));
         }
         book.merge(frame, bars, now);
       } catch (RuntimeException e) {

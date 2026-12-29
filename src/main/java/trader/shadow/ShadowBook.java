@@ -21,12 +21,14 @@ import static trader.shadow.TradingPlan.State.*;
 
 @Component
 record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepository portfolios,
-    ResearchRepository registry, SberMarket market, RiskService risk, PaperTradingService paper) {
+    ResearchRepository registry, SberMarket market, RiskService risk, PaperTradingService paper,
+    @org.springframework.beans.factory.annotation.Value("${agent.multi-paper:false}") boolean paperMode) {
   private static final String LIVE = "state in ('DRAFT','REVIEW','APPROVED','ACTIVE','TRIGGERED')";
   private static final String OWNER = """
        and exists(select from settings s where s.running and s.owner_id=? and s.generation=shadow_plans.generation)
       """;
 
+  private static final ZoneId MSK = ZoneId.of("Europe/Moscow");
   record Live(TradingPlan plan, State state, Instant activated, Instant entered, BigDecimal entry,
       double quantity, Snapshot original) {}
 
@@ -48,41 +50,67 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
 
   List<Evidence> candidates(Snapshot s) {
     var regime = memory.observation().map(Agents.Observation::regime).orElse(Regime.UNKNOWN);
-    return memory.evidence().stream().filter(e -> {
+    var evidence = memory.evidence();
+    return evidence.stream().filter(e -> {
       var d = StrategyRegistry.definition(e.spec().id(),e.spec().version());
-      return d.directions().contains(PositionSide.LONG) && d.regimes().contains(regime)
+      return d.regimes().contains(regime) && (!paperMode || e.approved() && !e.hours().isEmpty())
           && d.frames().contains(e.frame()) && s.market().frames().containsKey(e.frame())
           && e.profit().signum()>0 && e.trades()>0
           && e.drawdown().doubleValue() < settings.drawdown()*100;
     }).toList();
   }
 
+  private boolean matches(Evidence test,Proposal p) {
+    return test.spec().equals(p.spec()) && test.frame()==p.frame()
+        && (!paperMode || test.hours().contains(p.hourMsk()));
+  }
+
+  private static boolean independent(Evidence a,Evidence b) {
+    return !a.dataset().equals(b.dataset()) && (a.last().isBefore(b.first()) || b.last().isBefore(a.first()));
+  }
+
+  private boolean admitted(Snapshot s, TradingPlan plan) {
+    var tests = candidates(s).stream().filter(e -> matches(e,plan.proposal())).toList();
+    return tests.stream().anyMatch(a -> a.result()==plan.evidenceId() && (!paperMode
+        || tests.stream().anyMatch(b -> b.result()==plan.confirmationId() && independent(a,b))));
+  }
+
+  private TradingPlan opening(Portfolio account) {
+    return memory.db().queryForObject("select plan from shadow_plans where id=? and state='EXECUTED'",
+        (rs,i) -> memory.read(rs.getString(1),TradingPlan.class),account.positionPlan());
+  }
+
   private boolean allowed(Snapshot s, TradingPlan plan) {
     var p = plan.proposal();
-    registry.checkResearch(List.of(p.spec()));
+    if (plan.paper()!=paperMode) return false;
+    if (p.action()!=TradeAction.CLOSE) registry.checkResearch(List.of(p.spec()));
     if (!plan.limits().equals(limits()) || plan.maxExecutions()!=1 || !"SBER".equals(plan.symbol())
         || market.invalidatedAfter(s.captured()) || s.generation()!=memory.generation()
         || !s.market().frames().containsKey(p.frame()) || portfolios.pending(portfolio()).isPresent()) return false;
     var current = portfolios.load(portfolio());
     if (current.cash().compareTo(s.portfolio().cash())!=0 || current.qty().compareTo(s.portfolio().qty())!=0) return false;
     if (p.action()==TradeAction.HOLD) return true;
-    if (candidates(s).stream().noneMatch(e -> e.result()==plan.evidenceId()
-        && e.spec().equals(p.spec()) && e.frame()==p.frame())) return false;
-    return p.action()==TradeAction.CLOSE ? current.qty().signum()>0
-        : p.action()==TradeAction.OPEN_LONG && current.qty().signum()==0 && risk.limit(s.portfolio()).isEmpty();
+    if (p.action()==TradeAction.CLOSE)
+      return current.positionPlan()!=null && Objects.equals(current.positionPlan(),s.portfolio().positionPlan())
+          && opening(current).proposal().spec().equals(p.spec());
+    return current.qty().signum()==0 && risk.limit(s.portfolio()).isEmpty() && admitted(s,plan);
   }
 
   void propose(Snapshot s, Agents agents) throws Exception {
     var tests = candidates(s);
     var proposal = agents.plan(s,Map.of("candidates",tests,"fallback","NO_TRADE",
+        "paper",paperMode,"hourMsk",s.captured().atZone(MSK).getHour(),
+        "open",s.portfolio().positionPlan()==null ? List.of() : List.of(opening(s.portfolio()).proposal()),
         "limits",limits(),"lite",memory.observation().stream().toList()));
     var spec = proposal.spec();
     var d = StrategyRegistry.definition(spec.id(),spec.version());
     long version = memory.db().queryForObject("select nextval('shadow_version')",Long.class);
-    long evidence = tests.stream().filter(e -> e.spec().equals(spec) && e.frame()==proposal.frame())
+    var matches = tests.stream().filter(e -> matches(e,proposal)).toList();
+    long evidence = matches.isEmpty() ? 0 : matches.getFirst().result();
+    long confirmation = matches.stream().filter(b -> independent(matches.getFirst(),b))
         .mapToLong(Evidence::result).findFirst().orElse(0);
-    var plan = new TradingPlan(UUID.randomUUID(),version,s.id(),"SBER",proposal,evidence,d.entry(),d.exit(),
-        d.cancel(),s.captured().plusSeconds(proposal.seconds()),limits(),1);
+    var plan = new TradingPlan(UUID.randomUUID(),version,s.id(),"SBER",proposal,evidence,confirmation,d.entry(),d.exit(),
+        d.cancel(),s.captured().plusSeconds(proposal.seconds()),limits(),1,paperMode);
     if (memory.db().update("""
         insert into shadow_plans(id,version,snapshot,generation,plan,state)
         select ?,?,?,?,?::jsonb,'DRAFT' from settings where owner_id=? and running and generation=?
@@ -95,13 +123,15 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
         return;
       }
       if (!advance(plan,DRAFT,REVIEW,null)) return;
-      var review = agents.review(s,plan,tests);
+      var fresh = snapshot("REVIEW");
+      if (fresh.generation()!=s.generation()) { end(plan,INVALIDATED,"GENERATION"); return; }
+      var review = agents.review(fresh,plan,tests);
       if (review.verdict()!=Verdict.APPROVE) {
         advance(plan,REVIEW,REJECTED,review);
         return;
       }
       if (!advance(plan,REVIEW,APPROVED,review)) return;
-      if (!validReview(s,plan)) end(plan,INVALIDATED,"STALE");
+      if (market.invalidatedAfter(s.captured()) || !validReview(fresh,plan)) end(plan,INVALIDATED,"STALE");
       else if (advance(plan,APPROVED,ACTIVE,null) && proposal.action()==TradeAction.HOLD)
         end(plan,CANCELLED,"NO_TRADE");
     } catch (Exception e) {
@@ -140,8 +170,9 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
     memory.db().update("""
         update shadow_plans p set state='INVALIDATED',history=array_append(history,'INVALIDATED'),
           reason='RESTART_OR_STOP',finished=clock_timestamp() from settings s where s.owner_id=?
-          and (not s.running or s.generation<>p.generation) and
-        """ + LIVE,AiTraderApplication.INSTANCE);
+          and (not s.running or s.generation<>p.generation)
+          and (p.state<>'TRIGGERED' or not jsonb_exists(p.plan,'paper') or ?) and
+        """ + LIVE,AiTraderApplication.INSTANCE,paperMode);
     memory.db().update("""
         update agent_memory a set trust='REJECTED',reason='INTERRUPTED',available=clock_timestamp()
         from settings s where s.owner_id=? and trust='PENDING' and (not s.running or s.generation<>a.generation)
@@ -158,19 +189,70 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
             rs.getDouble(6),memory.read(rs.getString(7),Snapshot.class))).stream().findFirst();
   }
 
-  void tick(Live live, Instant now) {
+  record Extremes(SberMarket.Event low, SberMarket.Event high) {
+    Extremes add(SberMarket.Event e) {
+      return new Extremes(e.price()<low.price()?e:low,e.price()>high.price()?e:high);
+    }
+  }
+
+  private String protection(Portfolio account, Extremes range, Instant opened, Instant now) {
+    var reason = risk.limit(account);
+    if (!reason.isEmpty() || range==null) return reason;
+    var mark = account.mark();
+    var day = now.atZone(MSK).toLocalDate();
+    for (var event : account.shorted() ? List.of(range.high(),range.low()) : List.of(range.low(),range.high())) {
+      if (!event.at().isAfter(opened) || !now.isBefore(event.at().plusSeconds(60)) || event.at().isAfter(now)) continue;
+      account.update(event.price(),day);
+      reason = risk.limit(account);
+      account.update(mark.doubleValue(),day);
+      if (!reason.isEmpty()) return reason;
+      reason = risk.limit(account);
+      if (!reason.isEmpty()) return reason;
+    }
+    return "";
+  }
+
+  // This path needs only a fresh quote, including during indicator warm-up and AI outages.
+  boolean protect(Instant now, Extremes range) {
+    if (!paperMode) return false;
+    var account = portfolios.load(portfolio());
+    if (account.positionPlan()==null) return false;
+    var quote = market.current(now);
+    if (quote.at().toEpochMilli()<=account.openedMillis() || quote.at().isAfter(now)) return false;
+    var plan = opening(account);
+    var previous = account.mark();
+    var peak = account.peak();
+    account.update(quote.price(),now.atZone(MSK).toLocalDate());
+    String reason = protection(account,range,Instant.ofEpochMilli(account.openedMillis()),now);
+    var spec = plan.proposal().spec();
+    if (reason.isEmpty()) {
+      try {
+        if (market.signal(plan.proposal().frame(),spec,now)==spec.closing()) reason="SIGNAL";
+      } catch (IllegalStateException warmingUp) {
+        // Price limits remain in force without a complete indicator window.
+      }
+    }
+    if (reason.isEmpty()) {
+      if (previous.compareTo(account.mark())!=0 || peak.compareTo(account.peak())!=0)
+        portfolios.markPaper(portfolio(),account);
+      return false;
+    }
+    var fill = paper.execute(spec.closing(),account.qty().doubleValue(),account.mark());
+    return portfolios.executePlan(portfolio(),account,plan,quote,fill,reason);
+  }
+
+  void tick(Live live, Instant now) { tick(live,now,null); }
+
+  void tick(Live live, Instant now, Extremes range) {
     var plan = live.plan();
     var p = plan.proposal();
     if (live.state()!=ACTIVE && live.state()!=TRIGGERED) {
       if (!now.isBefore(plan.expires())) end(plan,INVALIDATED,"REVIEW_TIMEOUT");
       return;
     }
-    var q = market.view(now).quote();
-    if (live.state()==TRIGGERED && now.isAfter(plan.expires().plusSeconds(60))) {
-      end(plan,EXPIRED,"MISSING_EXIT");
-      return;
-    }
-    if (market.invalidatedAfter(live.original().captured())) {
+    var q = live.state()==TRIGGERED ? market.current(now) : market.view(now).quote();
+    if (q.at().isAfter(now)) return;
+    if (live.state()==ACTIVE && market.invalidatedAfter(live.original().captured())) {
       end(plan,INVALIDATED,"DATA_GAP");
       return;
     }
@@ -182,9 +264,15 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
       if (!q.at().isAfter(live.activated()) || !p.includes(price) || p.action()==TradeAction.HOLD) return;
       var account = portfolios.load(portfolio());
       account.update(q.price(),now.atZone(ZoneId.of("Europe/Moscow")).toLocalDate());
-      var side = p.action()==TradeAction.CLOSE ? Side.SELL : Side.BUY;
-      double qty = risk.size(account,Market.STOCK,side);
-      if (qty<=0 || market.signal(p.frame(),p.spec(),now)!=side) return;
+      boolean closing = p.action()==TradeAction.CLOSE;
+      if (!closing && p.hourMsk()!=now.atZone(MSK).getHour()) return;
+      var side = closing ? p.spec().closing() : p.spec().opening();
+      double qty = closing ? account.qty().doubleValue() : risk.size(account,Market.STOCK,Side.BUY);
+      if (qty<=0 || !closing && market.signal(p.frame(),p.spec(),now)!=side) return;
+      if (paperMode) {
+        portfolios.executePlan(portfolio(),account,plan,q,paper.execute(side,qty,price),null);
+        return;
+      }
       memory.db().update("""
           update shadow_plans set state='TRIGGERED',history=array_append(history,'TRIGGERED'),
             entered=?,entry=?,quantity=? where id=? and version=? and state='ACTIVE'
@@ -192,25 +280,27 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
           """ + OWNER,Timestamp.from(q.at()),price,qty,plan.id(),plan.version(),memory.json(plan),AiTraderApplication.INSTANCE);
       return;
     }
-    if (p.action()!=TradeAction.CLOSE && !q.at().isAfter(live.entered())) {
-      if (expired) end(plan,EXPIRED,"NO_EXIT_QUOTE");
-      return;
-    }
+    if (p.action()!=TradeAction.CLOSE && !q.at().isAfter(live.entered())) return;
     var account = memory.read(memory.json(live.original().portfolio()),Portfolio.class);
     boolean close = p.action()==TradeAction.CLOSE;
-    if (!close) account.apply(Side.BUY,paper.execute(Side.BUY,live.quantity(),live.entry()));
+    if (!close) {
+      account.update(live.entry().doubleValue(),live.entered().atZone(MSK).toLocalDate());
+      account.apply(p.action(),paper.execute(p.spec().opening(),live.quantity(),live.entry()));
+    }
     account.update(q.price(),now.atZone(ZoneId.of("Europe/Moscow")).toLocalDate());
-    String reason = risk.limit(account);
+    String reason = protection(account,range,live.entered(),now);
     if (close) reason = "CLOSE";
     else if (reason.isEmpty() && expired) reason = "TTL";
-    else if (reason.isEmpty() && market.signal(p.frame(),p.spec(),now)==Side.SELL) reason = "SIGNAL";
+    else if (reason.isEmpty() && market.signal(p.frame(),p.spec(),now)==p.spec().closing()) reason = "SIGNAL";
     if (reason.isEmpty()) return;
     var exit = close ? live.entry() : price;
-    var sell = paper.execute(Side.SELL,live.quantity(),exit);
-    var net = sell.price().subtract(account.entry()).multiply(BigDecimal.valueOf(live.quantity())).subtract(sell.fee());
+    var sell = paper.execute(p.spec().closing(),live.quantity(),exit);
+    var before = account.realized();
+    account.apply(TradeAction.CLOSE,sell);
+    var net = account.realized().subtract(before);
     memory.db().update("""
         update shadow_plans set state='EXECUTED',history=array_append(history,'EXECUTED'),
           finished=?,exit_price=?,net=?,reason=? where id=? and version=? and state='TRIGGERED' and plan=?::jsonb
-        """ + OWNER,Timestamp.from(q.at()),exit,net,reason,plan.id(),plan.version(),memory.json(plan),AiTraderApplication.INSTANCE);
+        """ + " and exists(select from settings where owner_id=? and running)",Timestamp.from(q.at()),exit,net,reason,plan.id(),plan.version(),memory.json(plan),AiTraderApplication.INSTANCE);
   }
 }

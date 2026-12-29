@@ -16,6 +16,7 @@ final class ShadowScheduler {
   private final SberHistory history;
   private final boolean enabled;
   private final AtomicReference<String> event = new AtomicReference<>("START");
+  private final AtomicReference<ShadowBook.Extremes> extremes = new AtomicReference<>();
   private final AtomicBoolean revise = new AtomicBoolean();
   private final AtomicBoolean observing = new AtomicBoolean(), planning = new AtomicBoolean(),
       researching = new AtomicBoolean();
@@ -36,6 +37,7 @@ final class ShadowScheduler {
   void accept(SberMarket.Event e) {
     if (!enabled) return;
     switch (e.type()) {
+      case PRICE_UPDATED -> extremes.updateAndGet(r -> r==null ? new ShadowBook.Extremes(e,e) : r.add(e));
       case REGIME_CHANGED, VOLUME_SPIKE, VOLATILITY_CHANGED, MARKET_STATUS_CHANGED,
           DATA_STALE, CONNECTION_LOST -> {
         event.set(e.type()+"_"+e.frame());
@@ -73,15 +75,21 @@ final class ShadowScheduler {
       if (!running) return;
     }
     var now = Instant.now();
+    var range = extremes.getAndSet(null);
+    try {
+      if (book.protect(now,range)) revise.set(true);
+    } catch (IllegalStateException noFreshPrice) {
+      return;
+    }
     var live = book.live();
     boolean change = revise.getAndSet(false);
     if (live.isPresent()) {
       var row = live.get();
       try {
         if (change && row.state()!=State.TRIGGERED) book.end(row.plan(),State.INVALIDATED,"RECONSIDER");
-        else book.tick(row,now);
+        else book.tick(row,now,range);
       } catch (RuntimeException unavailable) {
-        book.end(row.plan(),State.INVALIDATED,"DATA_OR_RISK");
+        if (row.state()!=State.TRIGGERED) book.end(row.plan(),State.INVALIDATED,"DATA_OR_RISK");
       }
     }
     try {
@@ -90,6 +98,13 @@ final class ShadowScheduler {
       return;
     }
     if (change) nextPlan = now;
+    // Check entry windows only when planning is due. Protection already ran above.
+    if (!now.isBefore(nextPlan) && book.paperMode() && live.isEmpty()
+        && book.portfolios().load(book.portfolio()).qty().signum()==0) {
+      int hour=now.atZone(ZoneId.of("Europe/Moscow")).getHour();
+      if (book.memory().observation().isEmpty()) nextPlan=now.plusSeconds(5);
+      else if (!book.memory().hasWindow(hour)) nextPlan=now.plusSeconds(30);
+    }
     if (!now.isBefore(nextPlan) && !planning.get() && (live.isEmpty() || book.live().isEmpty())) {
       nextPlan = now.plusSeconds(180);
       launch(planning,() -> book.propose(book.snapshot("PLAN"),agents));
@@ -106,18 +121,19 @@ final class ShadowScheduler {
     if (!now.isBefore(nextResearch) && !researching.get()) {
       nextResearch = now.plusSeconds(3600);
       launch(researching,() -> {
-        var s = book.snapshot("HOURLY");
-        var frame = now.atZone(ZoneId.of("Europe/Moscow")).getHour()>=21
-            ? SberMarket.Frame.M5 : SberMarket.Frame.M1;
+        book.memory().compact();
+        if (agents.resumeResearch()) return;
+        var frame = SberMarket.Frame.values()[(int)Math.floorMod(now.getEpochSecond()/3600,4)];
         trader.research.Backtester.Dataset data;
         try {
           data = history.load(now,frame);
         } catch (java.io.IOException | IllegalArgumentException unavailable) {
+          var s = book.snapshot("HOURLY");
           book.memory().begin(s,AgentRole.RESEARCHER,Model.PRO,java.util.Map.of(),now.plusSeconds(3600));
           book.memory().finish(s,AgentRole.RESEARCHER,null,"NO_HISTORY");
           return;
         }
-        agents.research(s,data);
+        agents.research(book.snapshot("HOURLY"),data);
       });
     }
   }

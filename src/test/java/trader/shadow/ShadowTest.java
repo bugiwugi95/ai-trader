@@ -36,12 +36,13 @@ class ShadowTest {
   final DecisionRepository budgets = mock(DecisionRepository.class);
   final Map<Model,String> prompts = new EnumMap<>(Model.class);
   String review = "APPROVE";
+  boolean hold;
   int high = 301;
   Agents agents;
 
   private AiProvider.Reply fake(Model model,String prompt) {
     prompts.put(model,prompt);
-    return new AiProvider.Reply(100,true,switch (model) {
+    String json = switch (model) {
       case LITE -> """
           {"regime":"EXPANSION","opportunity":"OPEN_LONG","change":"NEW","reconsider":false}
           """;
@@ -50,12 +51,16 @@ class ShadowTest {
           """;
       case ULTRA -> """
           {"spec":{"id":"BREAKOUT","version":1,"value":5},"action":"OPEN_LONG","frame":"M1",
-           "low":299,"high":%d,"seconds":180}
-          """.formatted(high);
+           "low":299,"high":%d,"seconds":180,"hourMsk":%d}
+          """.formatted(high,Instant.now().atZone(ZoneId.of("Europe/Moscow")).getHour());
       case MAX -> """
           {"verdict":"%s","reason":"%s"}
           """.formatted(review,review.equals("APPROVE") ? "OK" : "RISK");
-    });
+    };
+    if (model==Model.ULTRA && hold)
+      json=json.replace("OPEN_LONG","HOLD").replace("BREAKOUT","NO_TRADE").replace("\"value\":5","\"value\":0");
+    if (fixture.shorted) json = json.replace("OPEN_LONG","OPEN_SHORT").replace("\"version\":1","\"version\":2");
+    return new AiProvider.Reply(100,true,json);
   }
 
   private void quote(double price,Instant at) {
@@ -72,19 +77,22 @@ class ShadowTest {
     agents = new Agents(memory,beans.catalog(),new GigaChatQueue(this::fake,cfg,budgets),
         cfg,budgets,beans.tools(),fixture.market);
     quote(300,Instant.now());
-    book = new ShadowBook(memory,book.settings(),book.portfolios(),book.registry(),fixture.market,book.risk(),book.paper());
+    book = new ShadowBook(memory,book.settings(),book.portfolios(),book.registry(),fixture.market,book.risk(),book.paper(),false);
   }
 
-  private void evidence() throws Exception {
+  private void evidence() throws Exception { evidence(0); }
+
+  private void evidence(int day) throws Exception {
     var s = book.snapshot("HOURLY");
     var bars = new ArrayList<Candle>();
     for (int i=0;i<180;i++) {
-      double p = 200+i;
-      bars.add(new Candle(Instant.ofEpochSecond(i*60L),p,p+1,p,p+1,100));
+      double p = fixture.shorted ? 500-i : 200+i;
+      var at = Instant.ofEpochSecond(day*86400L+i*60L);
+      bars.add(fixture.shorted ? new Candle(at,p,p,p-1,p-1,100) : new Candle(at,p,p+1,p,p+1,100));
     }
     agents.research(s,new Dataset("SYNTHETIC:TEST",Frame.M1,bars));
     assertEquals(4,db.queryForObject("select count(*) from agent_experiments where snapshot=?",Integer.class,s.id()));
-    assertTrue(memory.evidence().isEmpty());
+    assertEquals(day,memory.evidence().size());
     db.update("""
         update research_hypotheses set review_status='VALIDATED' where id in
         (select hypothesis from agent_experiments where snapshot=?)
@@ -93,10 +101,58 @@ class ShadowTest {
         update backtest_results set review_status='VALIDATED' where hypothesis_id in
         (select hypothesis from agent_experiments where snapshot=?)
         """,s.id());
-    assertTrue(memory.evidence().isEmpty());
+    assertEquals(day,memory.evidence().size());
     // Simulate an independently reviewed T-Invest result only in this rolled-back fixture.
     db.update("update research_datasets set source='TINVEST:SBER' where source='SYNTHETIC:TEST'");
-    assertEquals(1,memory.evidence().size());
+    assertEquals(day+1,memory.evidence().size());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void paperRoundTripWithRestartAndNoAiForExit(boolean shorted) throws Exception {
+    db.update("update settings set multi_paper=true");
+    fixture.shorted=shorted;
+    var market = new ShadowMarket();
+    market.shorted=shorted;
+    market.quote(300,Instant.now());
+    book = new ShadowBook(memory,book.settings(),book.portfolios(),book.registry(),market.market,book.risk(),book.paper(),true);
+    agents = new Agents(memory,agents.catalog(),agents.queue(),agents.settings(),budgets,agents.tools(),market.market);
+    agents.observe(book.snapshot("REGIME_CHANGED"));
+    evidence();
+    db.update("update strategy_versions set admission='APPROVED' where strategy_id='BREAKOUT'");
+    book.propose(book.snapshot("ONLY_ONE"),agents);
+    assertEquals("REJECTED",state());
+    evidence(1);
+    // Two disjoint reviewed periods and the selected profitable hour are simulated only in this test.
+    db.update("""
+        update backtest_results set windows=jsonb_build_object(?::text,jsonb_build_object('profit',100))
+        where strategy_id='BREAKOUT' and review_status='VALIDATED'
+        """,Instant.now().atZone(ZoneId.of("Europe/Moscow")).getHour());
+    book.propose(book.snapshot("PLAN"),agents);
+    var live = book.live().orElseThrow();
+    assertEquals(State.ACTIVE,live.state());
+    prompts.clear();
+    var at = live.activated().plusMillis(100);
+    market.quote(300,at);
+    book.tick(live,at);
+    assertEquals("EXECUTED",state());
+    var account = book.portfolios().load(book.portfolio());
+    assertEquals(shorted ? PositionSide.SHORT : PositionSide.LONG,account.positionSide());
+    assertEquals(40,account.qty().intValueExact());
+    db.update("update settings set generation=generation+1");
+    var restarted = new ShadowBook(memory,book.settings(),book.portfolios(),book.registry(),market.market,book.risk(),book.paper(),true);
+    restarted.recover();
+    var after = at.plusSeconds(5);
+    market.quote(shorted ? 280 : 320,after);
+    assertTrue(restarted.protect(after,null));
+    assertFalse(restarted.protect(after,null));
+    var flat = book.portfolios().load(book.portfolio());
+    assertEquals(PositionSide.FLAT,flat.positionSide());
+    assertEquals(0,new BigDecimal(shorted ? "753.6008" : "750.4008").compareTo(flat.realized()),
+        flat.realized().toString());
+    assertEquals(List.of(shorted ? "OPEN_SHORT" : "OPEN_LONG","CLOSE"),
+        db.queryForList("select action from orders where position_plan=? order by plan_id nulls last",String.class,live.plan().id()));
+    assertTrue(prompts.isEmpty());
   }
 
   private String state() {
@@ -178,6 +234,57 @@ class ShadowTest {
     quote(300,Instant.now());
     assertThrows(Exception.class,() -> book.propose(stale,agents));
     assertEquals("REJECTED",state());
+    assertTrue(book.live().isEmpty());
+  }
+
+  @Test
+  void restoresTriggeredShadowAndCapturesShortLivedLow() throws Exception {
+    var before=balances();
+    agents.observe(book.snapshot("CONTROL"));
+    evidence();
+    book.propose(book.snapshot("PLAN"),agents);
+    var active=book.live().orElseThrow();
+    var at=active.activated().plusMillis(100);
+    quote(300,at);
+    book.tick(active,at);
+    db.update("update settings set generation=generation+1");
+    book.recover();
+    var open=book.live().orElseThrow();
+    assertEquals(State.TRIGGERED,open.state());
+    var low=new Event(Type.PRICE_UPDATED,at.plusSeconds(1),null,280);
+    quote(301,at.plusSeconds(2));
+    book.tick(open,at.plusSeconds(2),new ShadowBook.Extremes(low,low));
+    assertEquals("EXECUTED",state());
+    assertEquals("Стоп-лосс",db.queryForObject("select reason from shadow_plans where id=?",
+        String.class,open.plan().id()));
+    assertEquals(before,balances());
+  }
+
+  @Test
+  void resumesOnlyMissingProStepWithoutNewModelCall() throws Exception {
+    evidence();
+    prompts.clear();
+    db.update("delete from agent_experiments where step=4");
+    db.update("update settings set generation=generation+1");
+    assertTrue(agents.resumeResearch());
+    assertFalse(agents.resumeResearch());
+    assertTrue(prompts.isEmpty());
+  }
+
+  @Test
+  void noTradeAndStoppedEngineNeverEnter() throws Exception {
+    hold=true;
+    book.propose(book.snapshot("CONTROL"),agents);
+    assertEquals("CANCELLED",state());
+    assertTrue(book.live().isEmpty());
+    hold=false;
+    agents.observe(book.snapshot("CONTROL"));
+    evidence();
+    book.propose(book.snapshot("PLAN"),agents);
+    assertEquals("ACTIVE",state());
+    db.update("update settings set running=false,generation=generation+1");
+    book.recover();
+    assertEquals("INVALIDATED",state());
     assertTrue(book.live().isEmpty());
   }
 

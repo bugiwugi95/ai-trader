@@ -19,20 +19,27 @@ public record RiskService(TradingProperties properties) {
             .equity()
             .compareTo(portfolio.opening().multiply(ONE.subtract(valueOf(properties.dailyLoss()))))
         <= 0) return "Дневной убыток";
-    if (portfolio.qty().signum() > 0
+    if (!portfolio.shorted() && portfolio.qty().signum() > 0
         && portfolio
                 .mark()
                 .compareTo(portfolio.entry().multiply(ONE.subtract(valueOf(properties.stopLoss()))))
             <= 0) return "Стоп-лосс";
-    if (portfolio.qty().signum() > 0
+    if (!portfolio.shorted() && portfolio.qty().signum() > 0
         && portfolio
                 .mark()
                 .compareTo(portfolio.entry().multiply(ONE.add(valueOf(properties.takeProfit()))))
             >= 0) return "Фиксация прибыли";
+    if (portfolio.shorted()) {
+      if (portfolio.mark().compareTo(portfolio.entry().multiply(ONE.add(valueOf(properties.stopLoss()))))>=0)
+        return "Стоп-лосс";
+      if (portfolio.mark().compareTo(portfolio.entry().multiply(ONE.subtract(valueOf(properties.takeProfit()))))<=0)
+        return "Фиксация прибыли";
+    }
     return "";
   }
 
   public double size(Portfolio portfolio, Market market, Side side) {
+    if (portfolio.shorted() || portfolio.equity().signum()<=0) return 0;
     if (side == Side.SELL) return portfolio.qty().doubleValue();
     if (side != Side.BUY || portfolio.qty().signum() > 0 || !limit(portfolio).isEmpty()) return 0;
     var budget = portfolio.cash().min(valueOf(properties.position()).multiply(portfolio.equity()));

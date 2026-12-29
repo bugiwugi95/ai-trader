@@ -5,7 +5,7 @@ import static java.math.BigDecimal.*;
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import java.math.*;
 import java.time.LocalDate;
-import trader.config.TradingProperties.Side;
+import trader.config.TradingProperties.*;
 
 @JsonAutoDetect(fieldVisibility = JsonAutoDetect.Visibility.ANY)
 public class Portfolio {
@@ -20,11 +20,24 @@ public class Portfolio {
   @com.fasterxml.jackson.annotation.JsonIgnore long revision;
   @com.fasterxml.jackson.annotation.JsonIgnore long generation;
 
-  public trader.config.TradingProperties.PositionSide positionSide() {
-    if (qty.signum() < 0) throw new IllegalStateException("SHORT отключён");
-    return qty.signum() == 0 ? trader.config.TradingProperties.PositionSide.FLAT
-        : trader.config.TradingProperties.PositionSide.LONG;
+  private BigDecimal collateral = ZERO, proceeds = ZERO;
+  private java.util.UUID positionPlan;
+
+  public java.util.UUID positionPlan() { return positionPlan; }
+  public BigDecimal collateral() { return collateral; }
+  public BigDecimal liability() { return shorted() ? mark.multiply(qty) : ZERO; }
+  public boolean shorted() { return collateral.signum() > 0; }
+
+  public PositionSide positionSide() {
+    if (qty.signum() < 0) throw new IllegalStateException();
+    return qty.signum()==0 ? PositionSide.FLAT : shorted() ? PositionSide.SHORT : PositionSide.LONG;
   }
+
+  public BigDecimal unrealized() {
+    return shorted() ? proceeds.subtract(liability()) : mark.subtract(entry).multiply(qty);
+  }
+
+  public BigDecimal realized() { return equity().subtract(initial).subtract(unrealized()); }
 
   public Portfolio() {}
 
@@ -69,7 +82,7 @@ public class Portfolio {
   }
 
   public BigDecimal equity() {
-    return cash.add(qty.multiply(mark));
+    return shorted() ? cash.add(collateral).add(unrealized()) : cash.add(qty.multiply(mark));
   }
 
   public BigDecimal change(BigDecimal base) {
@@ -91,7 +104,38 @@ public class Portfolio {
     }
   }
 
+  // Short proceeds stay in escrow. The trader cannot reinvest them.
+  public void apply(TradeAction action, OrderFill fill) {
+    if (action == TradeAction.OPEN_LONG) { apply(Side.BUY,fill); return; }
+    if (action == TradeAction.CLOSE && !shorted()) { apply(Side.SELL,fill); return; }
+    if (!Double.isFinite(fill.qty) || fill.qty<=0 || fill.price.signum()<=0 || fill.fee.signum()<0)
+      throw new IllegalArgumentException();
+    var quantity = valueOf(fill.qty);
+    var amount = fill.price.multiply(quantity);
+    if (action == TradeAction.OPEN_SHORT) {
+      var margin = mark.max(fill.price).multiply(quantity);
+      if (qty.signum()!=0 || amount.compareTo(fill.fee)<=0 || cash.compareTo(margin.add(fill.fee))<0)
+        throw new IllegalStateException("Нет полного покрытия");
+      collateral = margin;
+      cash = cash.subtract(margin);
+      proceeds = amount.subtract(fill.fee);
+      qty = quantity;
+      entry = proceeds.divide(qty,MathContext.DECIMAL128);
+    } else if (action == TradeAction.CLOSE && qty.compareTo(quantity)==0) {
+      // A gap can exhaust equity. Preserve the deficit and forbid new exposure.
+      cash = cash.add(collateral).add(proceeds).subtract(amount).subtract(fill.fee);
+      qty = entry = collateral = proceeds = ZERO;
+      positionPlan = null;
+    } else throw new IllegalStateException("Недопустимый переход");
+  }
+
+  void opened(java.util.UUID plan, long time) {
+    positionPlan = plan;
+    openedMillis = time;
+  }
+
   public void apply(Side side, OrderFill fill) {
+    if (shorted()) throw new IllegalStateException("Требуется выкуп SHORT");
     if (!Double.isFinite(fill.qty)
         || fill.qty <= 0
         || fill.price.signum() <= 0
@@ -115,6 +159,7 @@ public class Portfolio {
       qty = remaining;
       if (qty.compareTo(tolerance) < 0) {
         qty = ZERO;
+        positionPlan = null;
         entry = ZERO;
       }
     } else throw new IllegalStateException("Нет направления сделки");

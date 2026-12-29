@@ -83,7 +83,7 @@ class BacktesterTest {
   @Test
   void rejectsMalformedInputsAndUnapprovedPositions() {
     assertThrows(IllegalArgumentException.class, () -> new Spec(Id.BREAKOUT, 1, 61));
-    assertThrows(IllegalArgumentException.class, () -> new Spec(Id.BREAKOUT, 2, 10));
+    assertThrows(IllegalArgumentException.class, () -> new Spec(Id.BREAKOUT, 3, 10));
     assertThrows(IllegalArgumentException.class, () -> series(MAX_BARS + 1));
     assertThrows(IllegalArgumentException.class, () -> bar(0, 300, 200, 100, 150));
     var c = bar(0, 300, 310, 280, 300);
@@ -94,6 +94,23 @@ class BacktesterTest {
       assertFalse(definition.eligible(Frame.M1, regime, PositionSide.LONG));
     }
     assertTrue(definition(Id.NO_TRADE, 1).eligible(Frame.M1, Regime.UNKNOWN, PositionSide.FLAT));
+  }
+
+  @Test
+  void shortUsesPreviousLowsAndAdverseBoundaryFirst() {
+    var bars=new ArrayList<Candle>();
+    for(int i=0;i<34;i++) bars.add(bar(i,300,300,300,300));
+    bars.add(bar(34,300,300,299,299));
+    bars.add(bar(35,298,350,240,290));
+    var result=engine.run(new Dataset("SYNTHETIC",Frame.M1,bars),new Spec(Id.BREAKOUT,2,10),
+        new Range(0,36,Phase.FULL),100000);
+    assertEquals(1,result.trades().size());
+    var trade=result.trades().getFirst();
+    assertEquals("STOP",trade.reason());
+    assertEquals(bars.get(35).start(),trade.entered());
+    assertTrue(trade.net().signum()<0);
+    assertEquals(0,trade.net().compareTo(result.metrics().profit()));
+    assertTrue(trade.fees().signum()>0 && trade.slippage().signum()>0);
   }
 
   @Test
@@ -116,6 +133,7 @@ class BacktesterTest {
     var returns = Map.of(Id.NO_TRADE, 0d, Id.TREND_FOLLOWING, -2339.013721d,
         Id.MEAN_REVERSION, -402.186015d, Id.BREAKOUT, 28.390936d);
     for (var d : VERSIONS) {
+      if (d.version()!=1) continue;
       var result = engine.run(data, new Spec(d.id(), d.version(), d.defaultValue()), range, 100000);
       var m = ResearchTools.analyzeTradePerformance(result);
       assertEquals(returns.get(d.id()), m.profit().doubleValue(), 1e-5);

@@ -16,6 +16,10 @@ final class PortfolioFormatter {
   }
 
   static String portfolio(String id, Portfolio p, PositionStats stats) {
+    if (p.shorted()) return "<b>"+strategy(id)+"</b> · SHORT "+quantity(p.qty())
+        +" шт.\nВход "+amount(p.entry())+" · цена "+amount(p.mark())
+        +"\nОбеспечение "+amount(p.collateral())+" · обязательство "+amount(p.liability())
+        +"\nКапитал "+amount(p.equity())+" · PnL "+signed(p.unrealized());
     var value = p.qty().multiply(p.mark());
     String position =
         p.qty().signum() == 0
