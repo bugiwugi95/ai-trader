@@ -220,7 +220,8 @@ class ShadowTest {
     evidence();
     db.update("update strategy_versions set admission='APPROVED' where strategy_id='BREAKOUT'");
     book.propose(book.snapshot("ONLY_ONE"), agents);
-    assertEquals("REJECTED", state());
+    assertFalse(prompts.containsKey(Model.ULTRA));
+    assertTrue(book.plans().live().isEmpty());
     evidence(1);
     // Two disjoint reviewed periods and the selected profitable hour are simulated only in this
     // test.
@@ -407,6 +408,8 @@ class ShadowTest {
     assertEquals(4, prompts.size());
     assertFalse(prompts.get(Model.MAX).contains("reconsider"));
     for (var prompt : prompts.values()) {
+      String example = prompt.split("Пример формата:\\n")[1].split("\\n")[0];
+      assertTrue(new com.fasterxml.jackson.databind.ObjectMapper().readTree(example).isObject());
       assertFalse(prompt.contains("## Допустимый результат"));
       assertFalse(prompt.contains("## Источники знаний"));
     }
@@ -441,7 +444,8 @@ class ShadowTest {
     evidence();
     assertEquals(Set.of(Model.PRO), prompts.keySet());
     book.propose(book.snapshot("NO_LITE"), agents);
-    assertEquals("REJECTED", state());
+    assertFalse(prompts.containsKey(Model.ULTRA));
+    assertTrue(book.plans().live().isEmpty());
     assertFalse(prompts.containsKey(Model.MAX));
     agents.observe(book.snapshot("CONTROL"));
     book.propose(book.snapshot("PLAN"), agents);
@@ -508,13 +512,16 @@ class ShadowTest {
 
   @Test
   void noTradeAndStoppedEngineNeverEnter() throws Exception {
+    book.propose(book.snapshot("NO_TESTS"), agents);
+    assertTrue(prompts.isEmpty());
+    agents.observe(book.snapshot("CONTROL"));
+    evidence();
     hold = true;
     book.propose(book.snapshot("CONTROL"), agents);
     assertEquals("CANCELLED", state());
     assertTrue(book.plans().live().isEmpty());
+    assertFalse(prompts.containsKey(Model.MAX));
     hold = false;
-    agents.observe(book.snapshot("CONTROL"));
-    evidence();
     book.propose(book.snapshot("PLAN"), agents);
     assertEquals("ACTIVE", state());
     db.update("update settings set running=false,generation=generation+1");

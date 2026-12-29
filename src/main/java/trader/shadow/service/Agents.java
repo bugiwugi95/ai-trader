@@ -48,9 +48,10 @@ public record Agents(
     if (text == null || text.isBlank() || text.length() > 2048)
       throw new IllegalArgumentException();
     text = text.strip();
+    if (text.startsWith("\uFEFF")) text = text.substring(1).strip();
     if (text.startsWith("```") && text.endsWith("```") && text.length() > 6) {
       int line = text.indexOf('\n');
-      if (line > 0 && Set.of("```", "```json").contains(text.substring(0, line).strip()))
+      if (line > 0 && Set.of("```", "```json").contains(text.substring(0, line).strip().toLowerCase(Locale.ROOT)))
         text = text.substring(line, text.length() - 3).strip();
     }
     var value = STRICT.readValue(text, type);
@@ -64,9 +65,12 @@ public record Agents(
         Model.LITE,
         AgentRole.OBSERVER,
         Observation.class,
-        "Классифицируй и сравни с предыдущим. Только наблюдение. "
-            + "{regime:TREND|RANGE|EXPANSION|UNKNOWN,opportunity:OPEN_LONG|OPEN_SHORT|HOLD|CLOSE,"
-            + "change:NEW|STABLE|STRONGER|WEAKER|REVERSAL,reconsider:boolean}",
+        """
+        Сравни с предыдущим наблюдением. regime: TREND, RANGE, EXPANSION или UNKNOWN.
+        opportunity: OPEN_LONG, OPEN_SHORT, HOLD или CLOSE. change: NEW, STABLE, STRONGER, WEAKER или REVERSAL.
+        reconsider: true или false. При нехватке данных UNKNOWN и HOLD. Пример формата:
+        {"regime":"UNKNOWN","opportunity":"HOLD","change":"STABLE","reconsider":false}
+        """,
         Map.of("previous", memory.observation().stream().toList()),
         null,
         "market-analysis",
@@ -79,9 +83,14 @@ public record Agents(
         Model.ULTRA,
         AgentRole.TRADER,
         Proposal.class,
-        "Выбери доступный frame из market.frames. Вход только из candidates. v1 LONG, v2 SHORT. Для CLOSE используй open. Выбери час МСК из hours. Без преимущества HOLD: spec.id=NO_TRADE, version=1, value=0. Даже для HOLD 0<low<=high, hourMsk из контекста. "
-            + "{spec:{id:стратегия,version:1|2,value:int},frame:M1|M5|M15|H1,action:OPEN_LONG|OPEN_SHORT|CLOSE|HOLD,"
-            + "low:цена,high:цена,seconds:30..3600,hourMsk:0..23}",
+        """
+        Выбери frame из snapshot.market.frames. Для OPEN_LONG (v1) или OPEN_SHORT (v2)
+        скопируй spec и frame из candidates, hourMsk из hours. Для CLOSE бери spec и frame из open.
+        Для HOLD всегда NO_TRADE версии 1 со значением 0, hourMsk из context, low и high равны цене.
+        Для всех действий 0 < low <= high <= 1000000000, до 9 знаков после точки,
+        seconds целое 30..3600, hourMsk целое 0..23. Пример формата:
+        {"spec":{"id":"NO_TRADE","version":1,"value":0},"frame":"M1","action":"HOLD","low":300,"high":300,"seconds":180,"hourMsk":10}
+        """,
         context,
         null,
         "strategy-selection",
@@ -95,8 +104,11 @@ public record Agents(
         Model.MAX,
         AgentRole.REVIEWER,
         Review.class,
-        "v1 LONG, v2 покрытый SHORT. Проверь независимо. При сомнении UNCERTAIN. "
-            + "{verdict:APPROVE|VETO|UNCERTAIN,reason:OK|DATA|RISK|EDGE|CONFLICT}. APPROVE тогда и только тогда, когда reason=OK.",
+        """
+        Проверь независимо. v1 LONG, v2 покрытый SHORT. Только APPROVE с OK,
+        VETO или UNCERTAIN с DATA, RISK, EDGE или CONFLICT. При сомнении UNCERTAIN. Пример формата:
+        {"verdict":"UNCERTAIN","reason":"DATA"}
+        """,
         Map.of("plan", plan, "tests", evidence),
         null,
         "decision-review",
@@ -126,10 +138,13 @@ public record Agents(
             Model.PRO,
             AgentRole.RESEARCHER,
             Hypothesis.class,
-            "Исследуй ошибки, интервалы и выбери гипотезу и два разных параметра. v1 LONG, v2 покрытый SHORT. "
-                + "TREND_FOLLOWING 0..200, MEAN_REVERSION 10..40, BREAKOUT 5..60. "
-                + "{pattern:TREND_CONTINUATION|FAILED_BREAKOUT|REVERSAL|SESSION_EFFECT,"
-                + "spec:{id:стратегия,version:1|2,value:int},alternative:int}",
+            """
+            Выбери pattern: TREND_CONTINUATION, FAILED_BREAKOUT, REVERSAL или SESSION_EFFECT.
+            Для одной стратегии выбери два разных целых value и alternative в её диапазоне:
+            TREND_FOLLOWING 0..200, MEAN_REVERSION 10..40, BREAKOUT 5..60. v1 LONG, v2 покрытый SHORT.
+            Тесты выполнит Java. Пример формата:
+            {"pattern":"FAILED_BREAKOUT","spec":{"id":"BREAKOUT","version":1,"value":20},"alternative":10}
+            """,
             Map.of(
                 "source",
                 data.source(),
@@ -200,7 +215,7 @@ public record Agents(
           .append('\n');
     }
     prompt
-        .append("Ответ: один JSON-объект без Markdown. Все поля обязательны, без лишних. Ключи и строки в двойных кавычках, числа без кавычек. Выбери одно значение из вариантов через |. ")
+        .append("Ответ: один JSON-объект без Markdown. Все поля обязательны, без лишних. Ключи и строки в двойных кавычках, числа без кавычек.\n")
         .append(task)
         .append("\nDATA=")
         .append(memory.json(dataset == null ? Map.of("snapshot", s, "context", context) : context));
@@ -219,12 +234,20 @@ public record Agents(
     if (context instanceof Map<?, ?> inputs && inputs.get("plan") instanceof TradingPlan plan)
       memory.linkPlan(plan.snapshot(), s.id());
     Long decision = null;
+    String stage = "freshness";
+    int chars = 0;
     try {
       checkFresh(s, pro, until);
+      stage = "queue";
       var answer = queue.submit(key, prompt.toString(), until).join();
       decision = answer.decisionId();
+      stage = "freshness";
       checkFresh(s, pro, until);
-      var value = parse(answer.reply().text(), type);
+      var text = answer.reply().text();
+      chars = text == null ? 0 : text.length();
+      stage = "contract";
+      var value = parse(text, type);
+      stage = "persist";
       if (pro) memory.linkDataset(tools.storeDataset(dataset), s.id());
       decisions.complete(decision, role.name(), memory.json(value));
       memory.finish(s, role, value, null);
@@ -234,6 +257,16 @@ public record Agents(
       if (reason.equals("TIMEOUT") && !pro
           && !Instant.now().isBefore(s.market().quote().at().plusSeconds(60)))
         reason = "STALE_QUOTE";
+      var cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+      var location = cause instanceof com.fasterxml.jackson.core.JsonProcessingException json
+          ? json.getLocation() : null;
+      var detail = cause instanceof com.fasterxml.jackson.databind.exc.ValueInstantiationException v
+          ? v.getType().getRawClass().getSimpleName() : cause.getClass().getSimpleName();
+      org.slf4j.LoggerFactory.getLogger(Agents.class).warn(
+          "event=agent_rejected role={} model={} snapshot={} stage={} reason={} detail={} chars={} offset={} age_ms={}",
+          role, model, s.id(), stage, reason, detail, chars,
+          location == null ? -1 : location.getCharOffset(),
+          Duration.between(s.captured(), Instant.now()).toMillis());
       memory.finish(s, role, null, reason);
       if (decision != null) decisions.reject(decision, reason);
       throw e;

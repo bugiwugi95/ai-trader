@@ -47,9 +47,29 @@ public record SberHistory(
   private Dataset load(Instant now, Frame frame, int minutes) throws IOException {
     Instant end = Instant.ofEpochSecond(now.getEpochSecond() / frame.seconds() * frame.seconds());
     Instant from = end.minusSeconds(minutes * 60L);
+    String stage = "cache";
     try {
       var bars = history.cached(frame, from, end);
-      var sessions = schedule(from, end);
+      List<Session> sessions;
+      try {
+        sessions = schedule(from, end);
+      } catch (RuntimeException unavailable) {
+        logFailure("schedule", frame, unavailable);
+        // Without a calendar only a strictly continuous window ending at the cutoff is verifiable.
+        var left = end.minusSeconds(160L * frame.seconds());
+        if (left.isBefore(from)) throw new IOException("HISTORY_SOURCE", unavailable);
+        stage = "continuous";
+        var recent = bars.tailMap(left, true);
+        if (recent.size() < 160) fetch(frame, left, end, bars);
+        if (recent.size() != 160) throw new IOException("HISTORY_SOURCE", unavailable);
+        var expected = left;
+        for (var bar : recent.values()) {
+          if (!bar.start().equals(expected)) throw new IOException("HISTORY_GAP");
+          expected = expected.plusSeconds(frame.seconds());
+        }
+        return new Dataset("TINVEST:SBER", frame, List.copyOf(recent.values()));
+      }
+      stage = "candles";
       int pageDays = frame == Frame.M1 ? 1 : 7;
       for (Instant right = end; right.isAfter(from); ) {
         var left = right.minus(Duration.ofDays(pageDays));
@@ -59,8 +79,11 @@ public record SberHistory(
         if (!missing.isEmpty()) {
           fetch(frame, left, right, bars);
           missing = missing(bars, frame, left, right, sessions);
-          if (!missing.isEmpty())
+          if (!missing.isEmpty()) {
+            stage = "repair";
             fetch(frame, missing.getFirst(), missing.getLast().plusSeconds(frame.seconds()), bars);
+            stage = "candles";
+          }
           if (!missing(bars, frame, left, right, sessions).isEmpty())
             throw new IOException("HISTORY_GAP");
         }
@@ -71,12 +94,23 @@ public record SberHistory(
       if (bars.size() < 160) throw new IOException("HISTORY_SHORT");
       return new Dataset("TINVEST:SBER", frame, List.copyOf(bars.values()));
     } catch (IOException | RuntimeException unavailable) {
+      logFailure(stage, frame, unavailable);
       if (file.isBlank()) {
         if (unavailable instanceof IOException failure) throw failure;
         throw new IOException("HISTORY_SOURCE", unavailable);
       }
       return csv(Path.of(file), now);
     }
+  }
+
+  private static void logFailure(String stage, Frame frame, Exception error) {
+    Throwable root = error;
+    while (root.getCause() != null) root = root.getCause();
+    String message = String.valueOf(error.getMessage());
+    String code = message.matches("HTTP [0-9]{3}|HISTORY_(SHORT|GAP|SOURCE)") ? message : "-";
+    org.slf4j.LoggerFactory.getLogger(SberHistory.class).warn(
+        "event=history_failed stage={} frame={} cause={} code={}",
+        stage, frame, root.getClass().getSimpleName(), code);
   }
 
   record Session(Instant start, Instant end, Instant pause, Instant resume) {
@@ -114,7 +148,10 @@ public record SberHistory(
           .filter(e -> "MOEX".equals(e.path("exchange").asText()))
           .findFirst().orElseThrow();
       for (var day : exchange.required("days")) {
-        if (!day.required("isTradingDay").asBoolean()) continue;
+        // Protobuf JSON may omit the default false on non-trading days.
+        if (!day.has("isTradingDay") && day.has("date") && !day.hasNonNull("startTime")) continue;
+        if (!day.required("isTradingDay").isBoolean()) throw new IllegalStateException();
+        if (!day.get("isTradingDay").booleanValue()) continue;
         var pause = time(day, "clearingStartTime");
         var resume = time(day, "clearingEndTime");
         if ((pause == null) != (resume == null)) throw new IllegalStateException();
@@ -123,7 +160,8 @@ public record SberHistory(
         var auctionEnd = time(day, "openingAuctionEndTime");
         var auctionStart = time(day, "closingAuctionStartTime");
         if (auctionEnd != null && auctionEnd.isAfter(startTime)) startTime = auctionEnd;
-        if (auctionStart != null && auctionStart.isBefore(endTime)) endTime = auctionStart;
+        if (auctionStart != null && auctionStart.isAfter(startTime) && auctionStart.isBefore(endTime))
+          endTime = auctionStart;
         if (!startTime.isBefore(endTime)) throw new IllegalStateException();
         result.add(new Session(startTime, endTime, pause, resume));
         for (String prefix : List.of("premarket", "evening")) {

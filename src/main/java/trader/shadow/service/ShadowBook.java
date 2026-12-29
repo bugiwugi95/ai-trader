@@ -153,6 +153,8 @@ public record ShadowBook(
                 tests.add(b);
               });
     }
+    // No admissible entry and no position to close. Protection runs independently.
+    if (tests.isEmpty() && s.portfolio().qty().signum() == 0) return;
     var proposal =
         agents.plan(
             s,
@@ -209,6 +211,10 @@ public record ShadowBook(
         plans.end(plan, REJECTED, "JAVA");
         return;
       }
+      if (proposal.action() == TradeAction.HOLD) {
+        plans.end(plan, CANCELLED, "NO_TRADE");
+        return;
+      }
       if (!plans.advance(plan, DRAFT, REVIEW, null)) return;
       var fresh = snapshot("REVIEW");
       if (!Objects.equals(
@@ -229,8 +235,7 @@ public record ShadowBook(
       }
       if (!plans.advance(plan, REVIEW, APPROVED, review)) return;
       if (!allowed(s, plan) || !validReview(fresh, plan)) plans.end(plan, INVALIDATED, "STALE");
-      else if (plans.advance(plan, APPROVED, ACTIVE, null) && proposal.action() == TradeAction.HOLD)
-        plans.end(plan, CANCELLED, "NO_TRADE");
+      else plans.advance(plan, APPROVED, ACTIVE, null);
     } catch (Exception e) {
       plans.end(plan, REJECTED, "REVIEW_FAILED");
       throw e;

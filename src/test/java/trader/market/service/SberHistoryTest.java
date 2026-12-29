@@ -38,6 +38,8 @@ class SberHistoryTest {
         .put("isTradingDay", true)
         .put("startTime", Instant.EPOCH.toString())
         .put("endTime", Instant.ofEpochSecond(180 * 60L).toString());
+    ((com.fasterxml.jackson.databind.node.ArrayNode) schedule.at("/exchanges/0/days"))
+        .addObject().put("date", "1969-12-31T00:00:00Z");
     var day = (com.fasterxml.jackson.databind.node.ObjectNode) schedule.at("/exchanges/0/days/0");
     day.put("premarketStartTime", Instant.EPOCH.toString())
         .put("premarketEndTime", Instant.ofEpochSecond(3600).toString())
@@ -89,6 +91,11 @@ class SberHistoryTest {
     var data = new SberHistory(api, "").load(end.plusSeconds(5), frame);
     assertEquals(160, data.bars().size());
     assertEquals(end.minusSeconds(frame.seconds()), data.bars().getLast().start());
+    when(api.stock(eq("InstrumentsService/TradingSchedules"), any()))
+        .thenThrow(new IllegalStateException("HTTP 503"));
+    assertEquals(data, new SberHistory(api, "").load(end, frame));
+    doReturn(mapper.readTree("{\"candles\":[]}")).when(api).stock(eq("MarketDataService/GetCandles"), any());
+    assertThrows(java.io.IOException.class, () -> new SberHistory(api, "").load(end, frame));
   }
 
   @Test

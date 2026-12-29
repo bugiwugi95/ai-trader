@@ -10,6 +10,7 @@ class ContractTest {
   void acceptsOnlyAnUnambiguousFencedObject() throws Exception {
     String json = "{\"verdict\":\"VETO\",\"reason\":\"RISK\"}";
     assertEquals(Verdict.VETO, Agents.parse("```json\n" + json + "\n```", Review.class).verdict());
+    assertEquals(Verdict.VETO, Agents.parse("\uFEFF```JSON\r\n" + json + "\r\n```", Review.class).verdict());
     for (String invalid : new String[]{"null", "text " + json, "```\n" + json + " {}\n```"})
       assertThrows(Exception.class, () -> Agents.parse(invalid, Review.class));
   }
