@@ -10,6 +10,8 @@ import trader.trading.dto.CycleReport;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import trader.ai.repository.DecisionRepository;
+import trader.ai.model.TokenBudget;
+import trader.telegram.repository.TelegramUpdateRepository;
 import trader.config.TradingProperties;
 import trader.config.TradingProperties.*;
 import trader.portfolio.repository.PortfolioRepository;
@@ -28,7 +30,9 @@ public record ReportService(
     ReportRepository queries,
     CycleRepository cycles,
     TradingScheduler scheduler,
+    trader.ai.client.GigaChatClient gigaChat,
     DecisionRepository decisions,
+    TelegramUpdateRepository updates,
     AgentMemory memory,
     ShadowPlanRepository plans,
     SberMarket market,
@@ -44,16 +48,22 @@ public record ReportService(
 
   public String answer(String command) {
     try {
+      if (command.startsWith("/confirm_") || command.equals("/input") || command.equals("/invalid"))
+        return edit(command);
       return switch (command) {
         case "/run", "/stop", "/status" -> status()
             + (command.equals("/stop") && !properties.demo()
-                ? "\nЗащита Paper остаётся включённой при свежих котировках." : "");
+                ? "\nОткрытые позиции не закрыты автоматически." : "");
         case "/portfolio", "/report" -> portfolioReports.portfolios(command.equals("/report"));
         case "/trades" -> portfolioReports.trades();
         case "/analysis" -> analysis();
         case "/models" -> roles(true);
         case "/agents" -> agents();
-        case "/tokens" -> AiFormatter.tokens(queries.usage(), decisions.budgets(), properties);
+        case "/check_models" -> checkModels();
+        case "/tokens" -> budgets(true);
+        case "/budgets" -> budgets(false);
+        case "/saved" -> "✅ Лимит сохранён.\n" + budgets(false);
+        case "/expired" -> "Подтверждение устарело.\n" + budgets(false);
         case "/settings", "/summaries_on", "/summaries_off" -> settings();
         default ->
             "📊 <b>AI Trader</b>\nСбербанк · "
@@ -67,13 +77,57 @@ public record ReportService(
     }
   }
 
+  private String checkModels() {
+    if (properties.demo()) return "Демонстрация · запрос к GigaChat отключён.";
+    try {
+      var models = gigaChat.checkModels();
+      var out = new StringBuilder("Каталог GigaChat · " + date(Instant.now()) + " Самары");
+      for (var b : TokenBudget.values())
+        if (b.model != null) out.append("\n").append(b.title)
+            .append(models.contains(b.model.id) ? " · есть в каталоге" : " · отсутствует");
+      return out + "\nБез генерации. Квота и доступ к ответам не проверялись.";
+    } catch (RuntimeException unavailable) {
+      return "Не удалось получить каталог GigaChat. Проверьте авторизацию и соединение.";
+    }
+  }
+
+  private String edit(String command) {
+    var edit = updates.edit();
+    if (edit == null) return "Изменение отменено.";
+    var b = edit.budget();
+    long old = b.limit(properties, decisions.limits());
+    if (command.startsWith("/confirm_"))
+      return b.title + " · токенов в сутки\n" + count(old) + " → " + count(edit.value())
+          + "\nРасход и резервы сохранятся. Подтвердить?";
+    return (command.equals("/invalid") ? "Нужно целое неотрицательное число.\n" : "")
+        + b.title + " · сейчас " + count(old)
+        + "\nВведите новый дневной лимит цифрами. Ноль запрещает запросы.";
+  }
+
+  private String budgets(boolean experiment) {
+    var limits = decisions.limits();
+    var usage = decisions.budgets();
+    var out = new StringBuilder("🧮 <b>Бюджеты ИИ · сегодня</b>");
+    for (var b : TokenBudget.values()) {
+      var balance = b.balance(properties, limits, usage);
+      out.append("\n\n<b>").append(b.title).append("</b> · лимит ").append(count(balance.limit()))
+          .append("\nРасход ").append(count(balance.spent())).append(" · резерв ")
+          .append(count(balance.reserved())).append(" · остаток ").append(count(balance.left()));
+    }
+    out.append("\n\nНужны лимиты роли, направления и общий. Резерв от 1 536 токенов на запрос.")
+        .append("\nСброс расхода в 01:00 Самары (00:00 МСК). Лимиты сохраняются.")
+        .append("\nБаланс GigaChat неизвестен. Проверьте бесплатную квоту перед увеличением.");
+    if (experiment) out.append(AiFormatter.experiment(queries.usage()));
+    return out.toString();
+  }
+
   private boolean configured() {
     return properties.modes().contains(Mode.MULTI_AGENT)
         && properties.markets().contains(Market.STOCK);
   }
 
   private boolean enabled() {
-    return configured() && !properties.demo() && portfolios.running() && portfolios.ownsEngine();
+    return configured() && !properties.demo() && portfolios.shadowRunning() && portfolios.ownsEngine();
   }
 
   private String system() {
@@ -102,7 +156,7 @@ public record ReportService(
         ordinary(cycles.successful()), next(), queries.lastContact(), properties.demo(),
         scheduler.failure(), queries.pending());
     var algo = !properties.modes().contains(Mode.ALGO) ? "отключён"
-        : properties.offlineDemo() || portfolios.running() ? "включён" : "остановлен";
+        : !portfolios.algoDisabled() && (properties.offlineDemo() || portfolios.running()) ? "включён" : "остановлен";
     var out = new StringBuilder(status).append(price()).append("\nОбычный алгоритм · ")
         .append(algo).append("\n").append(system());
     if (enabled()) {
@@ -112,6 +166,7 @@ public record ReportService(
         if (r.role() != AgentRole.OBSERVER && r.current() && "REJECTED".equals(r.trust()))
           out.append("\n").append(AiFormatter.result(r.role(), rows, false));
     }
+    if (portfolios.halted()) out.append("\n⚠️ Защитные выходы также остановлены.");
     return out + portfolioReports.warnings();
   }
 
@@ -130,6 +185,7 @@ public record ReportService(
   private String roles(boolean detail) {
     var out = new StringBuilder(detail ? "🤖 <b>Решения ИИ</b>\n" : "");
     out.append(system()).append(" · Самара");
+    if (!portfolioReports.multiPaper()) out.append("\nАнализ без исполнения сделок.");
     var rows = properties.demo() ? List.<AgentMemory.LastResult>of() : memory.latestRoles();
     for (var role : ROLES)
       out.append(detail ? "\n\n" : "\n").append(AiFormatter.result(role, rows, detail));
@@ -143,8 +199,9 @@ public record ReportService(
     var plan = plans.latest();
     text += "\n\n" + AiFormatter.plan(plan) + "\n" + AiFormatter.tests(memory.previousTests());
     if (portfolios.managedPosition(properties.id(Market.STOCK, Mode.MULTI_AGENT)))
-      text += "\nОткрытая позиция Paper под защитой Java при свежих котировках";
-    if (!portfolioReports.multiPaper()) return text + "\nShadow · новые сделки Paper запрещены.";
+      text += portfolios.halted() ? "\n⚠️ Позиция Paper открыта, защита остановлена."
+          : "\nОткрытая позиция Paper под защитой Java при свежих котировках";
+    if (!portfolioReports.multiPaper()) return text;
     if (!enabled()) return text + "\nИсполнение остановлено.";
     if (market.freshQuote(Instant.now()).isEmpty()) return text + price();
     if (memory.observation().isEmpty()) return text + "\nНет свежего наблюдения для нового плана.";
@@ -157,7 +214,7 @@ public record ReportService(
   private String settings() {
     return "⚙️ <b>Настройки</b>\nСбербанк · "
         + portfolioReports.mode()
-        + (properties.modes().contains(Mode.ALGO) ? "\nОбычный алгоритм · Java" : "\nОбычный алгоритм отключён")
+        + (properties.modes().contains(Mode.ALGO) ? "\nОбычный алгоритм · Java · " + (portfolios.running() && !portfolios.algoDisabled() ? "включён" : "выключен") : "\nОбычный алгоритм отключён")
         + (!properties.demo() && properties.markets().equals(Set.of(Market.STOCK))
             ? "\nАнализ SBER по закрытию 15-минутной свечи"
             : "\nИнтервал анализа: " + properties.minutes() + " мин")

@@ -63,14 +63,17 @@ public class TelegramBot {
     var message = event.path("message");
     boolean allowed = allowed(api.owner(), button ? event : message, message);
     String command = (button ? event.path("data") : message.path("text")).asText();
-    if (!updates.accept(next, allowed, command)) return;
+    var screen = updates.dispatch(next, allowed, command.strip(), button);
+    if (screen == null) return;
     if (button)
       try {
         api.call("answerCallbackQuery", Map.of("callback_query_id", event.required("id").asText()));
       } catch (Exception ignored) {
         /* Истёк срок ответа на кнопку. */
       }
-    api.show(reports.answer(command), command);
+    var answer = reports.answer(screen);
+    if (button) api.edit(message.path("message_id").asLong(), answer, screen);
+    else api.show(answer, screen);
   }
 
   @Scheduled(cron = "0 55 23 * * *", zone = "Europe/Samara")

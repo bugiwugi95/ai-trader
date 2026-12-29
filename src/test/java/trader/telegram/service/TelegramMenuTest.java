@@ -14,6 +14,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
 import trader.ai.repository.DecisionRepository;
+import trader.ai.model.TokenBudget;
 import trader.config.TradingProperties;
 import trader.config.TradingProperties.Side;
 import trader.market.model.TechnicalIndicators;
@@ -40,6 +41,99 @@ class TelegramMenuTest {
 
   @Autowired TelegramCommandService commands;
   @Autowired CycleRepository cycles;
+  @Test
+  void ownerCanEditEveryLimitAndOnlyConfirmOnce() {
+    long n = commands.offset();
+    var nav = new TelegramNavigation();
+    assertTrue(nav.keyboard("/settings").toString().contains("/budgets"));
+    for (var b : TokenBudget.values()) {
+      var key = "/edit_" + b.name();
+      assertTrue(nav.keyboard("/budgets").toString().contains(key));
+      assertNull(commands.dispatch(++n, false, key, true));
+      assertNull(updates.edit());
+      assertEquals("/input", commands.dispatch(++n, true, key, true));
+      for (var invalid : List.of("-1", "1.5", "1e9", "9223372036854775808", ""))
+        assertEquals("/invalid", commands.dispatch(++n, true, invalid, false));
+      assertEquals("/budgets", commands.dispatch(++n, true, "/cancel", true));
+      assertNull(updates.edit());
+      commands.dispatch(++n, true, key, true);
+      long value = 3000 + b.ordinal();
+      String screen = commands.dispatch(++n, true, Long.toString(value), false);
+      String save = "/save_" + n;
+      assertTrue(nav.keyboard(screen).toString().contains(save));
+      assertTrue(reports.answer(screen).contains("0 → " + Ui.count(value)));
+      assertNull(commands.dispatch(++n, false, save, true));
+      assertFalse(decisions.limits().containsKey(b));
+      assertEquals("/saved", commands.dispatch(++n, true, save, true));
+      assertEquals("/expired", commands.dispatch(++n, true, save, true));
+      assertEquals(value, new DecisionRepository(db).limits().get(b));
+      assertTrue(reports.answer("/budgets").contains(Ui.count(value)));
+    }
+  }
+
+  private void set(TokenBudget b, long amount) {
+    long n = commands.offset();
+    commands.dispatch(++n, true, "/edit_" + b.name(), true);
+    commands.dispatch(++n, true, Long.toString(amount), false);
+    assertEquals("/saved", commands.dispatch(n + 1, true, "/save_" + n, true));
+  }
+
+  @Test
+  void changesPreserveCostsAndMoscowDayBoundary() {
+    var purpose = TradingProperties.Purpose.TRADING;
+    var model = TradingProperties.Model.LITE.id;
+    set(TokenBudget.TOTAL, 5000);
+    set(TokenBudget.TRADING, 2500);
+    set(TokenBudget.LITE, 2000);
+    var first = decisions.reserve(null, model, null, purpose, 0, 0, 1600, null).orElseThrow();
+    decisions.tokens(first, 400);
+    var pending = decisions.reserve(null, model, null, purpose, 0, 0, 1600, null).orElseThrow();
+    assertTrue(decisions.reserve(null, model, null, purpose, 0, 0, 1, null).isEmpty());
+    set(TokenBudget.LITE, 0);
+    assertTrue(decisions.reserve(null, model, null, purpose, 5000, 5000, 1, null).isEmpty());
+    assertEquals(2000, decisions.used(model, purpose));
+    decisions.tokens(pending, 100);
+    set(TokenBudget.LITE, 100);
+    assertTrue(decisions.reserve(null, model, null, purpose, 0, 0, 1, null).isEmpty());
+    db.update("""
+        update decisions set accounted_at=date_trunc('day',now(),'Europe/Moscow')-interval '1 second'
+        where id in (?,?)
+        """, first, pending);
+    assertEquals(0, decisions.used(model, purpose));
+    assertEquals(100L, decisions.limits().get(TokenBudget.LITE));
+    assertEquals(500L, db.queryForObject("select sum(tokens) from decisions where id in (?,?)",
+        Long.class, first, pending));
+  }
+
+  @Test
+  void systemsAreIndependentAndStopFencesOldWork() {
+    long n = commands.offset();
+    commands.dispatch(++n, true, "/stop", true);
+    assertTrue(portfolios.halted());
+    assertFalse(portfolios.shadowRunning());
+    assertTrue(portfolios.algoDisabled());
+    assertNull(commands.dispatch(++n, false, "/run", true));
+    assertTrue(portfolios.halted());
+    commands.dispatch(++n, true, "/shadow_on", true);
+    assertTrue(portfolios.shadowRunning());
+    assertTrue(portfolios.algoDisabled());
+    commands.dispatch(++n, true, "/algo_on", true);
+    commands.dispatch(++n, true, "/shadow_off", true);
+    assertFalse(portfolios.shadowRunning());
+    assertFalse(portfolios.algoDisabled());
+    assertTrue(portfolios.running());
+    commands.dispatch(++n, true, "/algo_off", true);
+    assertFalse(portfolios.running());
+    commands.dispatch(++n, true, "/run", true);
+    assertTrue(portfolios.shadowRunning());
+    assertFalse(portfolios.algoDisabled());
+    assertFalse(db.queryForObject("select multi_paper from settings", Boolean.class));
+    var id = reports.properties().id(TradingProperties.Market.STOCK, TradingProperties.Mode.ALGO);
+    var before = portfolios.load(id);
+    commands.dispatch(++n, true, "/stop", true);
+    assertThrows(IllegalStateException.class, () -> portfolios.claim(id, before, true));
+  }
+
 
   @Test
   void settingsRespectAuthorizationAndDuplicateUpdates() {
@@ -141,7 +235,8 @@ class TelegramMenuTest {
     }
     assertTrue(reports.answer("/tokens").contains("Исследования"));
     assertTrue(reports.answer("/tokens").contains("Ultra"));
-    assertTrue(reports.answer("/tokens").contains(Ui.count(before + 1800) + " / "));
+    assertTrue(reports.answer("/tokens").contains("резерв " + Ui.count(1536)));
+    assertTrue(reports.answer("/tokens").contains("Расход 264"));
     String trades = reports.answer("/trades");
     assertTrue(trades.contains("Тест"));
     assertFalse(trades.contains("Другой"));

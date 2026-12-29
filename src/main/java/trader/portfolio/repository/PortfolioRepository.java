@@ -53,6 +53,19 @@ public class PortfolioRepository {
     return db.queryForObject("select running from settings", Boolean.class);
   }
 
+  public boolean algoDisabled() {
+    return db.queryForObject("select not algo_enabled or halted from settings where id=1", Boolean.class);
+  }
+
+  public boolean shadowRunning() {
+    return db.queryForObject(
+        "select running and shadow_enabled and not halted from settings where id=1", Boolean.class);
+  }
+
+  public boolean halted() {
+    return db.queryForObject("select halted from settings where id=1", Boolean.class);
+  }
+
   public List<String> openOrPending() {
     return db.queryForList(
         """
@@ -148,7 +161,7 @@ public class PortfolioRepository {
             : BigDecimal.valueOf(order.quantity).compareTo(portfolio.qty()) > 0)) return false;
     if (!db.queryForObject(
         """
-        select (running or ?) and generation=? and owner_id=? from settings where id=1 for update
+        select not halted and ((running and algo_enabled) or ?) and generation=? and owner_id=? from settings where id=1 for update
         """,
         Boolean.class,
         allowWhileStopped,
@@ -183,7 +196,7 @@ public class PortfolioRepository {
   @Transactional
   public void claim(String id, Portfolio portfolio, boolean offline) {
     if (!db.queryForObject(
-        "select owner_id=? and generation=? and (running or ?)"
+        "select owner_id=? and generation=? and not halted and ((running and algo_enabled) or ?)"
             + " from settings where id=1 for update",
         Boolean.class,
         INSTANCE,
@@ -334,7 +347,7 @@ public class PortfolioRepository {
       String id, Portfolio account, TradingPlan plan, boolean close, boolean protective) {
     if (!db.queryForObject(
         """
-        select (? or (running and multi_paper)) and owner_id=? and generation=? from settings where id=1 for update
+        select not halted and (? or (running and shadow_enabled and multi_paper)) and owner_id=? and generation=? from settings where id=1 for update
         """,
         Boolean.class,
         protective,
@@ -408,7 +421,7 @@ public class PortfolioRepository {
       String id, Portfolio portfolio, PendingOrder order, Portfolio.OrderFill fill) {
     if (!db.queryForObject(
         """
-        select coalesce(submitted_by=owner_id and owner_id=? and submitted_generation=generation and generation=? and valid_until>clock_timestamp(),false)
+        select not halted and (algo_enabled or o.side='SELL') and coalesce(submitted_by=owner_id and owner_id=? and submitted_generation=generation and generation=? and valid_until>clock_timestamp(),false)
         from orders o cross join settings s where o.id=? and s.id=1 for update of s,o
         """,
         Boolean.class,

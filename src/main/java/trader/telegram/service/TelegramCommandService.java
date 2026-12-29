@@ -11,25 +11,23 @@ public record TelegramCommandService(TelegramUpdateRepository updates, TradingSc
   }
 
   public boolean accept(long next, boolean allowed, String command) {
-    Boolean running =
-        allowed
-            ? switch (command) {
-              case "/run" -> true;
-              case "/stop" -> false;
-              default -> null;
-            }
-            : null;
-    Boolean notifications =
-        allowed
-            ? switch (command) {
-              case "/summaries_on" -> true;
-              case "/summaries_off" -> false;
-              default -> null;
-            }
-            : null;
-    if (!updates.accept(next, running, notifications) || !allowed) return false;
-    if (Boolean.TRUE.equals(running)) scheduler.start();
-    if (Boolean.FALSE.equals(running)) scheduler.stop();
-    return true;
+    return dispatch(next, allowed, command, false) != null;
+  }
+
+  public String dispatch(long next, boolean allowed, String command, boolean button) {
+    var screen = updates.accept(next, allowed, command, button);
+    if (screen == null) return null;
+    return switch (screen) {
+      case "/run", "/algo_on" -> {
+        scheduler.start();
+        yield screen.equals("/run") ? screen : "/settings";
+      }
+      case "/stop", "/algo_off" -> {
+        scheduler.stop();
+        yield screen.equals("/stop") ? screen : "/settings";
+      }
+      case "/shadow_on", "/shadow_off" -> "/settings";
+      default -> screen;
+    };
   }
 }

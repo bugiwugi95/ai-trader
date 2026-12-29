@@ -221,9 +221,11 @@ public record Agents(
       return value;
     } catch (Exception e) {
       String reason =
-          e.getCause() instanceof AiDecisionService.TokenLimitException
-              ? "BUDGET"
-              : decision == null ? "UNAVAILABLE" : "INVALID_OR_STALE";
+          e.getCause() instanceof AiDecisionService.TokenLimitException limit
+              ? limit.getMessage()
+              : e instanceof java.util.concurrent.CancellationException ? "INTERRUPTED"
+              : decision != null ? "INVALID_OR_STALE"
+              : e.getCause() instanceof IllegalStateException ? "GIGACHAT" : "UNAVAILABLE";
       memory.finish(s, role, null, reason);
       if (decision != null) decisions.reject(decision, reason);
       throw e;

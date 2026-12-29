@@ -194,3 +194,16 @@ create index decision_accounting on decisions ((coalesce(accounted_at,at_time)))
 
 --changeset trader:13
 alter table orders add column submitted_generation bigint;
+
+--changeset trader:14
+create table ai_limits (
+  budget text primary key check (budget in ('TOTAL','TRADING','RESEARCH','LITE','ULTRA','MAX','PRO')),
+  tokens bigint not null check (tokens >= 0)
+);
+alter table settings
+  add column algo_enabled boolean not null default true,
+  add column shadow_enabled boolean not null default true,
+  add column halted boolean not null default false,
+  add column editing_budget text,
+  add column proposed_tokens bigint check (proposed_tokens >= 0),
+  add column confirmation bigint;

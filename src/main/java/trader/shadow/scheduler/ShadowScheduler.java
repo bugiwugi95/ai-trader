@@ -86,10 +86,14 @@ public final class ShadowScheduler {
   public void poll() {
     if (!stock || !book.portfolios().ownsEngine()) return;
     var now = Instant.now();
-    boolean running = enabled && book.portfolios().running();
+    boolean running = enabled && book.portfolios().shadowRunning();
     if (!running && generation != -1 || running && generation != book.memory().generation()) {
       book.plans().recover(book.paperMode());
       generation = running ? book.memory().generation() : -1;
+    }
+    if (!running && book.portfolios().halted()) {
+      extremes.set(null);
+      return;
     }
     // Separate ticks arriving during I/O. Restore the batch on any failed protection attempt.
     var range = extremes.getAndSet(null);
@@ -190,7 +194,11 @@ public final class ShadowScheduler {
                       Model.PRO,
                       java.util.Map.of(),
                       now.plusSeconds(3600));
-              book.memory().finish(s, AgentRole.RESEARCHER, null, "NO_HISTORY");
+              String reason = switch (String.valueOf(unavailable.getMessage())) {
+                case "HISTORY_GAP", "HISTORY_SHORT", "HISTORY_SOURCE" -> unavailable.getMessage();
+                default -> "NO_HISTORY";
+              };
+              book.memory().finish(s, AgentRole.RESEARCHER, null, reason);
               return;
             }
             agents.research(book.snapshot("HOURLY"), data);

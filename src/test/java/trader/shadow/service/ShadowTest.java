@@ -88,7 +88,7 @@ class ShadowTest {
     db.update("update settings set running=true");
     book.portfolios().init(book.portfolio(), 100000, Mode.MULTI_AGENT);
     when(budgets.reserve(
-            anyString(), anyString(), any(), any(), anyLong(), anyLong(), anyInt(), any()))
+            anyString(), anyString(), any(), any(), anyLong(), anyLong(), anyLong(), anyInt(), any()))
         .thenReturn(OptionalLong.of(1));
     agents =
         new Agents(
@@ -539,7 +539,7 @@ class ShadowTest {
   @Test
   void exhaustedBudgetIsVisible() {
     when(budgets.reserve(
-            anyString(), anyString(), any(), any(), anyLong(), anyLong(), anyInt(), any()))
+            anyString(), anyString(), any(), any(), anyLong(), anyLong(), anyLong(), anyInt(), any()))
         .thenReturn(OptionalLong.empty());
     assertThrows(Exception.class, () -> agents.observe(book.snapshot("CONTROL")));
     assertTrue(prompts.isEmpty());

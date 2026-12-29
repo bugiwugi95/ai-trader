@@ -36,6 +36,30 @@ class TradingDatabaseTest {
   @Autowired JdbcTemplate db;
 
   @Autowired DecisionRepository decisions;
+  @Test
+  @Transactional(propagation = Propagation.NOT_SUPPORTED)
+  void differentModelsCannotExceedSharedTelegramLimit() throws Exception {
+    String id = "shared " + java.util.UUID.randomUUID();
+    portfolios.init(id, 100000);
+    var barrier = new CyclicBarrier(2);
+    db.update("insert into ai_limits values('TRADING',1536)");
+    try (var workers = Executors.newFixedThreadPool(2)) {
+      var jobs = java.util.stream.Stream.of(Model.LITE, Model.MAX)
+          .map(model -> workers.submit(() -> {
+            barrier.await(5, TimeUnit.SECONDS);
+            return decisions.reserve(id, model.id, null, Purpose.TRADING,
+                10000, 5000, 10000, 1536, null).isPresent();
+          })).toList();
+      assertNotEquals(jobs.getFirst().get(10, TimeUnit.SECONDS),
+          jobs.getLast().get(10, TimeUnit.SECONDS));
+      assertEquals(1536, decisions.used());
+    } finally {
+      db.update("delete from ai_limits where budget='TRADING'");
+      db.update("delete from decisions where portfolio=?", id);
+      db.update("delete from portfolios where id=?", id);
+    }
+  }
+
 
   @Test
   void transactionalRepositoriesAreProxied(
