@@ -33,11 +33,13 @@ public class ReportRepository {
       Side side,
       BigDecimal quantity,
       BigDecimal price,
-      BigDecimal fee) {}
+      BigDecimal fee,
+      boolean shortLeg,
+      BigDecimal realized) {}
 
   public List<Trade> trades() {
     return db.query(
-        "select t.at_time,o.portfolio,o.side,t.quantity,t.price,t.commission from trades t join"
+        "select t.at_time,o.portfolio,o.side,t.quantity,t.price,t.commission,o.short_leg,o.realized from trades t join"
             + " orders o on t.order_id=o.id where "
             + SCOPE
             + " order by t.at_time desc limit 10",
@@ -48,7 +50,7 @@ public class ReportRepository {
                 Side.valueOf(rs.getString(3)),
                 rs.getBigDecimal(4),
                 rs.getBigDecimal(5),
-                rs.getBigDecimal(6)),
+                rs.getBigDecimal(6), rs.getBoolean(7), rs.getBigDecimal(8)),
         experiments());
   }
 

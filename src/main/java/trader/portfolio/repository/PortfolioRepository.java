@@ -53,6 +53,14 @@ public class PortfolioRepository {
     return db.queryForObject("select running from settings", Boolean.class);
   }
 
+  public List<String> openOrPending() {
+    return db.queryForList(
+        """
+        select id from portfolios where (state->>'qty')::numeric > 0
+        union select portfolio from orders where status='PENDING'
+        """, String.class);
+  }
+
   public boolean managedPosition(String id) {
     return db.queryForObject(
         """

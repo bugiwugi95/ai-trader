@@ -162,6 +162,16 @@ public record TradingProperties(
     return portfolioId(experiment(m, mode), m, mode, single);
   }
 
+  // Include earlier single-model portfolios only for protection and reconciliation.
+  public java.util.Map<String, Mode> maintenanceIds(Market market) {
+    var ids = new java.util.LinkedHashMap<String, Mode>();
+    for (var mode : modes) ids.put(id(market, mode), mode);
+    ids.put(id(market, Mode.CASCADE), Mode.CASCADE);
+    for (var model : Model.values())
+      ids.put(portfolioId(experiment(market, Mode.SINGLE), market, Mode.SINGLE, model), Mode.SINGLE);
+    return ids;
+  }
+
   public static String portfolioId(String experiment, Market m, Mode mode, Model single) {
     return experiment
         + " "

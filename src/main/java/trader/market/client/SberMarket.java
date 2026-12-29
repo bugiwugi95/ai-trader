@@ -121,6 +121,13 @@ public final class SberMarket {
     return true;
   }
 
+  // Telegram reads must never publish DATA_STALE or trigger replanning.
+  public synchronized Optional<Quote> freshQuote(Instant now) {
+    return trading(now) && last != null && !last.at().isAfter(now)
+            && now.isBefore(last.at().plusSeconds(60))
+        ? Optional.of(last) : Optional.empty();
+  }
+
   public synchronized Quote current(Instant now) {
     if (trading(now) && last != null && now.isBefore(last.at().plusSeconds(60))) return last;
     if (!stale) {

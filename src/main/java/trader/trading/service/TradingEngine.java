@@ -51,13 +51,26 @@ public class TradingEngine {
     this.orders = orders;
     this.advisor = advisor;
     this.history = history;
+    for (var market : properties.markets()) {
+      var ids = new LinkedHashMap<String, Mode>();
+      for (var mode : properties.modes()) ids.put(properties.id(market, mode), mode);
+      protectedIds.put(market, ids);
+    }
   }
 
   private static final Logger log = LoggerFactory.getLogger(TradingEngine.class);
 
+  private final Map<Market, Map<String, Mode>> protectedIds = new EnumMap<>(Market.class);
+
   @PostConstruct
   void init() {
     portfolios.configure(properties);
+    var existing = portfolios.openOrPending();
+    for (var market : properties.markets()) {
+      properties.maintenanceIds(market).forEach((id, mode) -> {
+        if (existing.contains(id)) protectedIds.get(market).put(id, mode);
+      });
+    }
     for (var market : properties.markets())
       for (var mode : properties.modes())
         portfolios.init(
@@ -423,10 +436,11 @@ public class TradingEngine {
     if (!portfolios.ownsEngine() || properties.demo() && !active()) return true;
     boolean processed = true;
     for (var market : properties.markets())
-      for (var mode : properties.modes()) {
+      for (var account : protectedIds.get(market).entrySet()) {
         if (batch != null && market != Market.STOCK) continue;
+        var mode = account.getValue();
         if (mode == Mode.MULTI_AGENT || properties.external(market, mode)) continue;
-        String id = properties.id(market, mode);
+        String id = account.getKey();
         try {
           var p = portfolios.load(id);
           if (p.positionSide() != PositionSide.LONG || portfolios.pending(id).isPresent()) continue;

@@ -13,7 +13,7 @@ public final class CycleFormatter {
 
   public static String summary(CycleReport report, String mode, BigDecimal profit, String tokens) {
     var out =
-        new StringBuilder("📊 <b>AI Trader | ").append(time(report.startedAt())).append("</b>\n\n");
+        new StringBuilder("📊 <b>Сводка · ").append(time(report.startedAt())).append(" Самары</b>\n");
     out.append(
         report.hasErrors()
             ? "🟠 Есть ошибки анализа"
@@ -25,14 +25,10 @@ public final class CycleFormatter {
       for (var result : report.results()) out.append("\n\n").append(StrategyText.line(result));
     } else out.append("\n").append(report.waitingReason()).append(". Ожидаем новые данные.");
     long trades = report.results().stream().filter(StrategyText::filled).count();
-    out.append("\n\n<b>Итоги цикла</b>\nСделок: ")
-        .append(trades)
-        .append("\nПрибыль за сегодня: ")
-        .append(signed(profit))
-        .append("\nРасход токенов: ")
-        .append(tokens)
-        .append("\n\nСледующий анализ: ")
-        .append(time(report.nextAt()));
+    out.append("\nСделок: ").append(trades)
+        .append(" · сегодня ").append(signed(profit));
+    if (tokens != null) out.append("\nТокены цикла: ").append(tokens);
+    if (report.nextAt() != null) out.append("\nСледующий анализ: ").append(time(report.nextAt()));
     return out.toString();
   }
 
@@ -47,35 +43,27 @@ public final class CycleFormatter {
   public static String analysis(CycleReport report, Instant next) {
     var out =
         new StringBuilder("🔍 <b>Анализ рынка · Сбербанк</b>\n")
-            .append(date(report.startedAt()))
+            .append("Снимок цикла · ").append(date(report.startedAt()))
             .append(" · Самара\n");
     var d = indicators(report);
     if (d != null) {
-      out.append("\nЦена: ")
+      out.append("\nЦена анализа: ")
           .append(number(d.price(), 2))
           .append(" ₽\nСигнал алгоритма: ")
           .append(action(d.side()));
-      out.append("\n")
-          .append(
-              switch (d.side()) {
-                case BUY ->
-                    "Краткосрочная средняя цена выше долгосрочной. Есть условия для покупки.";
-                case SELL ->
-                    "Краткосрочная средняя цена ниже долгосрочной. Есть условия для продажи.";
-                case HOLD -> "Показатели не дают согласованного сигнала.";
-              });
-      out.append("\n\n<b>Подробные показатели</b>\nСила движения (RSI): ")
+      out.append("\nRSI ")
           .append(number(d.rsi(), 2))
-          .append("\nСредние цены (EMA): ")
+          .append("\nEMA ")
           .append(number(d.fast(), 2))
           .append(" / ")
           .append(number(d.slow(), 2))
-          .append("\nИмпульс (MACD): ")
+          .append("\nMACD ")
           .append(number(d.macd(), 3))
           .append("\nСигнальная линия: ")
           .append(number(d.signal(), 3));
     }
     for (var result : report.results()) out.append("\n\n").append(StrategyText.line(result));
-    return out.append("\n\nСледующий анализ: ").append(time(next)).toString();
+    if (next != null) out.append("\nСледующий анализ: ").append(time(next));
+    return out.toString();
   }
 }

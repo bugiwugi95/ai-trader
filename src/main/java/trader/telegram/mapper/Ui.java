@@ -78,7 +78,7 @@ public final class Ui {
                   case ALGO -> "📈 Обычный алгоритм";
                   case CASCADE -> "🧠 Каскад моделей";
                   case SINGLE -> "🤖 " + model(single.id);
-                  case MULTI_AGENT -> "MULTI_AGENT";
+                  case MULTI_AGENT -> "Мультиагентная система";
                 };
             LABELS.put(
                 TradingProperties.portfolioId(experiment, market, mode, single),

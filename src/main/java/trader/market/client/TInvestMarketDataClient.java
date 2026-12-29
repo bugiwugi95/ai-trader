@@ -54,6 +54,13 @@ public final class TInvestMarketDataClient implements MarketDataProvider {
     return !book.trading(Instant.now());
   }
 
+  private boolean needsProtection() {
+    var ids = properties.maintenanceIds(Market.STOCK);
+    return portfolios.openOrPending().stream().anyMatch(id -> ids.containsKey(id)
+        && ids.get(id) != TradingProperties.Mode.MULTI_AGENT
+        && !properties.external(Market.STOCK, ids.get(id)));
+  }
+
   @Scheduled(fixedDelay = 10000)
   void refresh() {
     if (properties.demo() || !properties.markets().contains(Market.STOCK)) return;
@@ -63,15 +70,7 @@ public final class TInvestMarketDataClient implements MarketDataProvider {
               && (portfolios.running()
                   || portfolios.managedPosition(
                       properties.id(Market.STOCK, TradingProperties.Mode.MULTI_AGENT))
-                  || properties.modes().stream()
-                      .filter(
-                          mode ->
-                              mode != TradingProperties.Mode.MULTI_AGENT
-                                  && !properties.external(Market.STOCK, mode))
-                      .anyMatch(
-                          mode ->
-                              portfolios.load(properties.id(Market.STOCK, mode)).qty().signum()
-                                  > 0));
+                  || needsProtection());
       if (!enabled) {
         stream.close();
         book.status(false, Instant.now());
