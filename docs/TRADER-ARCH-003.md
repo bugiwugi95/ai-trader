@@ -35,7 +35,7 @@ GigaChatBenchmark находится в тестовых исходниках и
 
 ```sh
 mvn -B -ntp test-compile dependency:build-classpath -Dmdep.outputFile=target/benchmark.cp
-java -cp "target/classes:target/test-classes:$(cat target/benchmark.cp)" trader.ai.GigaChatBenchmark --approved
+java -cp "target/classes:target/test-classes:$(cat target/benchmark.cp)" trader.ai.service.GigaChatBenchmark --approved
 ```
 
 Перед сетью создаётся gigachat-benchmark.log с суммарным резервом, повторный запуск в том же каталоге блокируется. Храните файл до сверки расходов и нового согласования. Резерв benchmark учитывается отдельно от PostgreSQL. При неизвестном расходе выполнение прерывается. Не запускайте автоматически после сбоя.

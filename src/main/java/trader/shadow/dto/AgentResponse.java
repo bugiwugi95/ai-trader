@@ -1,0 +1,34 @@
+package trader.shadow.dto;
+
+import trader.config.TradingProperties.*;
+import trader.research.strategy.StrategyRegistry.*;
+
+public final class AgentResponse {
+  private AgentResponse() {}
+
+  public enum Change {
+    NEW,
+    STABLE,
+    STRONGER,
+    WEAKER,
+    REVERSAL
+  }
+
+  public record Observation(
+      Regime regime, TradeAction opportunity, Change change, boolean reconsider) {}
+
+  public enum Pattern {
+    TREND_CONTINUATION,
+    FAILED_BREAKOUT,
+    REVERSAL,
+    SESSION_EFFECT
+  }
+
+  public record Hypothesis(Pattern pattern, Spec spec, int alternative) {
+    public Hypothesis {
+      if (spec.id() == Id.NO_TRADE || spec.value() == alternative)
+        throw new IllegalArgumentException();
+      new Spec(spec.id(), spec.version(), alternative);
+    }
+  }
+}

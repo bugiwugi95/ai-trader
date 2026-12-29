@@ -18,9 +18,12 @@ public class TelegramUpdateRepository {
 
   @Transactional
   public boolean accept(long next, Boolean running, Boolean notifications) {
-    if (db.update("update settings set next_update=? where next_update<? and owner_id=?",
-        next, next, trader.AiTraderApplication.INSTANCE) == 0)
-      return false;
+    if (db.update(
+            "update settings set next_update=? where next_update<? and owner_id=?",
+            next,
+            next,
+            trader.AiTraderApplication.INSTANCE)
+        == 0) return false;
     if (running != null)
       db.update("update settings set running=?, generation=generation+?", running, running ? 0 : 1);
     if (notifications != null)
