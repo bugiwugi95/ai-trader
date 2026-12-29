@@ -5,6 +5,7 @@ trader.ai.DecisionParser -> -
 trader.ai.GigaChatClient -> AiProvider, JsonHttpClient, TradingProperties
 trader.ai.GigaChatQueue -> AiProvider, DecisionRepository, TradingProperties
 trader.ai.InvalidDecisionException -> -
+trader.ai.TradingSkillCatalog -> -
 trader.ai.repository.DecisionRepository -> TradingProperties
 trader.broker.Broker -> TradingProperties
 trader.broker.BybitBroker -> Broker, JsonHttpClient, JsonWriter, TradingProperties
@@ -25,6 +26,10 @@ trader.market.TechnicalIndicators -> TradingProperties
 trader.portfolio.Portfolio -> -
 trader.portfolio.PortfolioRepository -> JsonWriter, Portfolio, TradingProperties
 trader.portfolio.repository.ReportRepository -> TradingProperties
+trader.research.Backtester -> PaperTradingService, Portfolio, RiskService, TechnicalIndicators, TradingProperties
+trader.research.ResearchRepository -> Backtester, JsonWriter, ResearchTools, TradingProperties
+trader.research.ResearchTools -> Backtester, ResearchRepository, TradingProperties
+trader.research.StrategyRegistry -> TechnicalIndicators, TradingProperties
 trader.risk.RiskService -> Portfolio, TradingProperties
 trader.telegram.AiFormatter -> CycleReport, ReportRepository, Ui
 trader.telegram.CycleFormatter -> CycleReport, TechnicalIndicators, Ui
