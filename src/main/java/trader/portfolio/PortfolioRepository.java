@@ -155,6 +155,7 @@ public class PortfolioRepository {
         != 1) throw new IllegalStateException();
     if (filled) {
       portfolio.apply(order.side, fill);
+      if (order.side == Side.BUY) portfolio.openedMillis = System.currentTimeMillis();
       db.update(
           "insert into trades values(?,now(),?,?,?)",
           order.key,

@@ -93,4 +93,21 @@ class GigaChatQueueTest {
     verify(db, timeout(2000)).tokens(42, 50);
     verify(db, timeout(2000)).reject(42, "Ответ устарел");
   }
+
+  @Test
+  void evictionCallbackCannotOverfillQueue() throws Exception {
+    var end = Instant.now().plusSeconds(10);
+    queue.submit(key(Purpose.TRADING), "first", end);
+    assertTrue(started.await(2, TimeUnit.SECONDS));
+    for (int i = 0; i < GigaChatQueue.CAPACITY - 1; i++)
+      queue.submit(key(Purpose.TRADING), "waiting", end);
+    var evicted = queue.submit(key(Purpose.RESEARCH), "last", end);
+    var callback = evicted.handle((ignored, error) -> {
+      assertThrows(RejectedExecutionException.class,
+          () -> queue.submit(key(Purpose.RESEARCH), "reenter", end));
+      return true;
+    });
+    queue.submit(key(Purpose.TRADING), "replace", end);
+    assertTrue(callback.get(2, TimeUnit.SECONDS));
+  }
 }

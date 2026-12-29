@@ -11,6 +11,11 @@ import trader.config.TradingProperties.Side;
 public class Portfolio {
   private BigDecimal cash, initial, qty = ZERO, entry = ZERO, mark = ZERO, peak, opening;
   private long candle = -1;
+  long openedMillis;
+
+  public long openedMillis() {
+    return openedMillis;
+  }
   private LocalDate day;
   @com.fasterxml.jackson.annotation.JsonIgnore long revision;
   @com.fasterxml.jackson.annotation.JsonIgnore long generation;

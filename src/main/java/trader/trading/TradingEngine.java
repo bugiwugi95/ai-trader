@@ -23,8 +23,9 @@ import trader.trading.repository.CycleRepository;
 @Service
 public class TradingEngine {
   private final ApplicationEventPublisher events;
-  private final java.util.concurrent.atomic.AtomicBoolean priceChanged =
-      new java.util.concurrent.atomic.AtomicBoolean();
+  private record Extremes(SberMarket.Event low, SberMarket.Event high) {}
+  private final java.util.concurrent.atomic.AtomicReference<Extremes> prices =
+      new java.util.concurrent.atomic.AtomicReference<>();
   private final TradingProperties properties;
   private final PortfolioRepository portfolios;
   private final RiskService risk;
@@ -154,7 +155,7 @@ public class TradingEngine {
     }
     if (portfolio.candle() == snapshot.time()) {
       if (portfolio.positionSide() == PositionSide.LONG && portfolios.pending(id).isEmpty()) {
-        var protection = protect(id, market, mode, portfolio, snapshot);
+        var protection = protect(id, market, mode, portfolio, snapshot, null);
         if (protection != null) return protection;
       }
       return previousResult(id, market, snapshot, portfolio);
@@ -302,12 +303,26 @@ public class TradingEngine {
     };
   }
 
-  private Result protect(String id, Market market, Mode mode, Portfolio p, MarketSnapshot snapshot) {
+  private Result protect(String id, Market market, Mode mode, Portfolio p, MarketSnapshot snapshot,
+      Extremes extremes) {
     var quote = marketData.quote(market, snapshot);
     var deadline = quote.expires();
-    p.update(quote.price(), LocalDate.now(ZoneId.of("Europe/Moscow")));
+    var today = LocalDate.now(ZoneId.of("Europe/Moscow"));
+    String crossed = "";
+    if (extremes != null) {
+      // Retain transient breaches, never fill at an earlier observed extreme.
+      for (var event : List.of(extremes.low, extremes.high)) {
+        if (event.at().toEpochMilli() <= p.openedMillis() || event.at().isAfter(quote.at())
+            || event.at().isBefore(Instant.now().minusSeconds(60))) continue;
+        p.update(event.price(), today);
+        crossed = risk.limit(p);
+        if (!crossed.isEmpty()) break;
+      }
+    }
+    p.update(quote.price(), today);
     if (snapshot.time() > p.candle()) p.recordCandle(snapshot.time());
     String limit = risk.limit(p);
+    if (limit.isEmpty()) limit = crossed;
     if (limit.isEmpty()) return null;
     if (snapshot.data() == null) {
       UUID quoteId = UUID.nameUUIDFromBytes((market.symbol() + "|" + quote.at())
@@ -320,20 +335,32 @@ public class TradingEngine {
 
   @EventListener
   void price(SberMarket.Event event) {
-    if (event.type() == SberMarket.Type.PRICE_UPDATED) priceChanged.set(true);
+    switch (event.type()) {
+      case PRICE_UPDATED -> prices.updateAndGet(old -> new Extremes(
+          old == null || event.price() <= old.low.price() ? event : old.low,
+          old == null || event.price() >= old.high.price() ? event : old.high));
+      case CONNECTION_LOST, MARKET_STATUS_CHANGED, DATA_STALE -> prices.set(null);
+      default -> { }
+    }
   }
 
   @Scheduled(fixedDelay = 1000)
   void checkUpdates() {
-    if (priceChanged.getAndSet(false)) protectPositions();
+    var batch = prices.getAndSet(null);
+    if (batch != null) protectPositions(batch);
   }
 
   // Runs on another scheduler thread even while assess() waits for the provider.
   @Scheduled(fixedDelay = 30000, initialDelay = 30000)
   public void protectPositions() {
+    protectPositions(null);
+  }
+
+  private void protectPositions(Extremes batch) {
     if (!active()) return;
     for (var market : properties.markets())
       for (var mode : properties.modes()) {
+        if (batch != null && market != Market.STOCK) continue;
         if (mode == Mode.MULTI_AGENT || properties.external(market, mode)) continue;
         String id = properties.id(market, mode);
         try {
@@ -342,7 +369,7 @@ public class TradingEngine {
           // A stale or missing candle must not disable last-price protection.
           var snapshot = properties.demo() ? marketData.read(market)
               : new MarketSnapshot(p.candle(), null);
-          protect(id, market, mode, p, snapshot);
+          protect(id, market, mode, p, snapshot, batch);
         } catch (RuntimeException e) {
           log.warn("event=protection_failed portfolio={} error={}", id, e.getClass().getSimpleName());
         }

@@ -52,3 +52,41 @@ alter table orders
 alter table orders drop constraint one_side_per_candle,
   add column valid_until timestamptz,
   add column submitted_by uuid;
+
+--changeset trader:7
+create table strategy_versions (
+  strategy_id text not null,
+  version int not null check (version > 0),
+  definition jsonb not null,
+  admission text not null default 'RESEARCH_ONLY'
+    check (admission in ('RESEARCH_ONLY','BLOCKED','APPROVED')),
+  primary key (strategy_id,version)
+);
+create table research_datasets (
+  digest text primary key,
+  symbol text not null,
+  timeframe text not null,
+  source text not null,
+  bars jsonb not null check (jsonb_array_length(bars) between 1 and 5000)
+);
+create table research_hypotheses (
+  id uuid primary key,
+  hypothesis text not null check (length(hypothesis) between 1 and 500),
+  review_status text not null default 'UNREVIEWED'
+    check (review_status in ('UNREVIEWED','REJECTED','VALIDATED')),
+  created_at timestamptz not null default now()
+);
+create table backtest_results (
+  id bigserial primary key,
+  hypothesis_id uuid not null references research_hypotheses,
+  dataset text not null references research_datasets,
+  strategy_id text not null,
+  version int not null,
+  parameters jsonb not null,
+  metrics jsonb not null,
+  windows jsonb not null,
+  trades jsonb not null,
+  review_status text not null default 'UNREVIEWED'
+    check (review_status in ('UNREVIEWED','REJECTED','VALIDATED')),
+  foreign key (strategy_id,version) references strategy_versions
+);

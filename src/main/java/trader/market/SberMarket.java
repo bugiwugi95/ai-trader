@@ -22,6 +22,8 @@ public final class SberMarket {
     final String interval;
     final int days;
 
+    public int seconds() { return seconds; }
+
     Frame(int seconds, String interval, int days) {
       this.seconds = seconds;
       this.interval = "CANDLE_INTERVAL_" + interval;

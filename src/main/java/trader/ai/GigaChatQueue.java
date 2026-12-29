@@ -33,26 +33,31 @@ public final class GigaChatQueue {
     this.decisions = decisions;
   }
 
-  public synchronized CompletableFuture<Answer> submit(Key key, String prompt, Instant validUntil) {
-    if (properties.demo() || closed || key.snapshot == null || key.purpose == null
-        || key.model == null || prompt.isBlank() || prompt.length() > 4096)
-      throw new RejectedExecutionException();
-    long millis = Math.min(95_000, Duration.between(Instant.now(), validUntil).toMillis());
-    if (millis <= 0) throw new RejectedExecutionException("Задача устарела");
-    purge(trading);
-    purge(research);
-    if (keys.contains(key)) throw new RejectedExecutionException("Повторная задача");
-    if (trading.size() + research.size() >= CAPACITY) {
-      if (key.purpose != Purpose.TRADING || research.isEmpty()) throw new RejectedExecutionException();
-      var dropped = research.removeLast();
-      keys.remove(dropped.key);
-      dropped.result.cancel(false);
+  public CompletableFuture<Answer> submit(Key key, String prompt, Instant validUntil) {
+    Job dropped = null;
+    CompletableFuture<Answer> result;
+    synchronized (this) {
+      if (properties.demo() || closed || key.snapshot == null || key.purpose == null
+          || key.model == null || prompt.isBlank() || prompt.length() > 4096)
+        throw new RejectedExecutionException();
+      long millis = Math.min(95_000, Duration.between(Instant.now(), validUntil).toMillis());
+      if (millis <= 0) throw new RejectedExecutionException("Задача устарела");
+      purge(trading);
+      purge(research);
+      if (keys.contains(key)) throw new RejectedExecutionException("Повторная задача");
+      if (trading.size() + research.size() >= CAPACITY) {
+        if (key.purpose != Purpose.TRADING || research.isEmpty()) throw new RejectedExecutionException();
+        dropped = research.removeLast();
+        keys.remove(dropped.key);
+      }
+      result = new CompletableFuture<Answer>().orTimeout(millis, TimeUnit.MILLISECONDS);
+      keys.add(key);
+      (key.purpose == Purpose.TRADING ? trading : research)
+          .addLast(new Job(key, prompt, validUntil, result));
+      if (worker == null) worker = Thread.ofVirtual().name("gigachat").start(this::drain);
     }
-    var result = new CompletableFuture<Answer>().orTimeout(millis, TimeUnit.MILLISECONDS);
-    keys.add(key);
-    (key.purpose == Purpose.TRADING ? trading : research)
-        .addLast(new Job(key, prompt, validUntil, result));
-    if (worker == null) worker = Thread.ofVirtual().name("gigachat").start(this::drain);
+    // CompletableFuture cancellation can invoke caller callbacks synchronously.
+    if (dropped != null) dropped.result.cancel(false);
     return result;
   }
 
