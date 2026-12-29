@@ -31,3 +31,25 @@ jobs:
           cp .env.example .env
           DATABASE_PASSWORD=ci-placeholder docker compose config --quiet
           docker build -f Dockerfile.render -t ai-trader:render .
+      - name: Verify isolated demo cycle under a 512 MiB cgroup
+        env:
+          PG: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$PG" createdb -U trader smoke
+          docker run -d --name smoke --network "container:$PG" --memory=512m --memory-swap=512m \
+            -e DATABASE_URL=jdbc:postgresql://127.0.0.1:5432/smoke ai-trader:ci \
+            --agent.demo=true --agent.modes=ALGO,SINGLE,CASCADE,MULTI_AGENT
+          trap 'docker stop --time 20 smoke >/dev/null' EXIT
+          test "$(docker exec smoke cat /sys/fs/cgroup/memory.max)" = 536870912
+          for i in {1..60}; do
+            if docker logs smoke 2>&1 | grep -E 'event=cycle_finished .*error=null' >/dev/null; then break; fi
+            sleep 1
+          done
+          docker logs smoke 2>&1 | grep -E 'event=cycle_finished .*error=null'
+          docker exec smoke grep -E 'VmHWM|VmRSS' /proc/1/status
+          echo "cgroup peak bytes $(docker exec smoke cat /sys/fs/cgroup/memory.peak)"
+          docker stop --time 20 smoke
+          trap - EXIT
+          test "$(docker inspect -f '{{.State.OOMKilled}}' smoke)" = false
+          test "$(docker exec "$PG" psql -U trader -d smoke -Atc "select count(*) from orders where portfolio like '%MULTI_AGENT'")" = 0
