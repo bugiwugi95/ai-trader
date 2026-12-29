@@ -19,13 +19,13 @@ trader.config.TradingProperties -> -
 trader.market.BybitMarketDataClient -> JsonHttpClient, MarketDataProvider, TradingProperties
 trader.market.MarketDataProvider -> -
 trader.market.MarketDataService -> MarketDataProvider, TechnicalIndicators, TradingProperties
-trader.market.SberHistory -> Backtester, TInvestClient
+trader.market.SberHistory -> Backtester, JsonWriter, TInvestClient
 trader.market.SberMarket -> TechnicalIndicators, TradingProperties
 trader.market.SberStream -> JsonHttpClient, SberMarket, TInvestClient
 trader.market.TInvestMarketDataClient -> MarketDataProvider, PortfolioRepository, SberMarket, SberStream, TInvestClient, TradingProperties
 trader.market.TechnicalIndicators -> TradingProperties
-trader.portfolio.Portfolio -> -
-trader.portfolio.PortfolioRepository -> JsonWriter, Portfolio, TradingProperties
+trader.portfolio.Portfolio -> TradingProperties
+trader.portfolio.PortfolioRepository -> JsonWriter, Portfolio, TradingPlan, TradingProperties
 trader.portfolio.repository.ReportRepository -> TradingProperties
 trader.research.Backtester -> PaperTradingService, Portfolio, RiskService, TechnicalIndicators, TradingProperties
 trader.research.ResearchRepository -> Backtester, JsonWriter, ResearchTools, TradingProperties

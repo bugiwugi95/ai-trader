@@ -2,6 +2,8 @@
 
 Персональный эксперимент с торговлей SBER и BTCUSDT. Один процесс Java 25, Spring Boot, PostgreSQL 17, миграции Liquibase. Управление из личного чата Telegram. Входящих портов нет. Приложение умеет выставлять заявки только в песочнице Т‑Инвест и на споте Bybit Testnet.
 
+[MULTI_AGENT · LONG, SHORT, диагностика и выпуск](docs/TRADER-ARCH-007.md)
+
 [Общая память, агенты и Shadow Mode SBER](docs/TRADER-ARCH-006.md)
 
 [Исследование стратегий, бэктест и Trading Skills](docs/TRADER-ARCH-005.md) · [Источники и оценка ta4j](docs/research-sources.md)
