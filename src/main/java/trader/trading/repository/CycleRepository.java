@@ -9,7 +9,7 @@ import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Repository;
 import trader.client.JsonWriter;
 import trader.config.TradingProperties;
-import trader.trading.CycleReport;
+import trader.trading.dto.CycleReport;
 
 @Repository
 public class CycleRepository {

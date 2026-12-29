@@ -15,7 +15,10 @@ public class DecisionRepository {
   }
 
   private static final String TODAY =
-      " from decisions where at_time>=date_trunc('day',now(),'Europe/Moscow')";
+      """
+       from decisions where (coalesce(accounted_at,at_time)>=date_trunc('day',statement_timestamp(),'Europe/Moscow')
+         or tokens is null and at_time>=date_trunc('day',statement_timestamp(),'Europe/Moscow')-interval '5 minutes')
+      """;
 
   public record BudgetUsage(String model, Purpose purpose, long confirmed, long unknown) {
     public long charged() {
@@ -24,53 +27,93 @@ public class DecisionRepository {
   }
 
   public java.util.List<BudgetUsage> budgets() {
-    return db.query("""
+    return db.query(
+        """
         select model,purpose,coalesce(sum(tokens),0),
                coalesce(sum(reserved) filter (where tokens is null),0)
-        """ + TODAY + " group by model,purpose",
-        (rs, row) -> new BudgetUsage(rs.getString(1), Purpose.valueOf(rs.getString(2)),
-            rs.getLong(3), rs.getLong(4)));
+        """
+            + TODAY
+            + " group by model,purpose",
+        (rs, row) ->
+            new BudgetUsage(
+                rs.getString(1), Purpose.valueOf(rs.getString(2)), rs.getLong(3), rs.getLong(4)));
   }
 
   public long used() {
-    return db.queryForObject("select coalesce(sum(coalesce(tokens,reserved)),0)" + TODAY, Long.class);
+    return db.queryForObject(
+        "select coalesce(sum(coalesce(tokens,reserved)),0)" + TODAY, Long.class);
   }
 
   public long used(String model, Purpose purpose) {
-    return db.queryForObject("select coalesce(sum(coalesce(tokens,reserved)),0)" + TODAY
-        + " and model=? and purpose=?", Long.class, model, purpose.name());
+    return db.queryForObject(
+        "select coalesce(sum(coalesce(tokens,reserved)),0)" + TODAY + " and model=? and purpose=?",
+        Long.class,
+        model,
+        purpose.name());
   }
 
   @Transactional
-  public OptionalLong reserve(String id, String model, Mode mode, Purpose purpose,
-      long total, long limit, int reserve, java.util.UUID snapshot) {
-    if (!db.queryForObject("select owner_id=? from settings where id=1 for update",
-        Boolean.class, trader.AiTraderApplication.INSTANCE)) return OptionalLong.empty();
-    if (mode == Mode.MULTI_AGENT && id != null && !db.queryForObject("""
+  public OptionalLong reserve(
+      String id,
+      String model,
+      Mode mode,
+      Purpose purpose,
+      long total,
+      long limit,
+      int reserve,
+      java.util.UUID snapshot) {
+    if (!db.queryForObject(
+        "select owner_id=? from settings where id=1 for update",
+        Boolean.class,
+        trader.AiTraderApplication.INSTANCE)) return OptionalLong.empty();
+    if (mode == Mode.MULTI_AGENT
+        && id != null
+        && !db.queryForObject(
+            """
         select exists(select from agent_memory a join settings s using(generation)
           where s.running and a.snapshot=? and a.model=? and a.trust='PENDING')
-        """,Boolean.class,snapshot,model)) return OptionalLong.empty();
-    if (reserve < 1 || total < reserve || limit < reserve
-        || used() > total - reserve || used(model, purpose) > limit - reserve)
-      return OptionalLong.empty();
+        """,
+            Boolean.class,
+            snapshot,
+            model)) return OptionalLong.empty();
+    if (reserve < 1
+        || total < reserve
+        || limit < reserve
+        || used() > total - reserve
+        || used(model, purpose) > limit - reserve) return OptionalLong.empty();
     long key = start(id, model, mode, purpose, reserve, snapshot);
     if (mode == Mode.MULTI_AGENT && id != null)
-      db.update("update decisions set agent_role=(select role from agent_memory where snapshot=? and model=?) where id=?",
-          snapshot,model,key);
+      db.update(
+          "update decisions set agent_role=(select role from agent_memory where snapshot=? and model=?) where id=?",
+          snapshot,
+          model,
+          key);
     return OptionalLong.of(key);
   }
 
-  public long start(String id, String model, Mode mode, Purpose purpose, int reserve,
-      java.util.UUID snapshot) {
-    return db.queryForObject("""
-        insert into decisions(portfolio,model,mode_id,purpose,reserved,snapshot_id,verdict)
-        values(?,?,?,?,?,?,'Ошибка или нет ответа') returning id
-        """, Long.class, id, model, mode == null ? null : mode.name(), purpose.name(), reserve, snapshot);
+  public long start(
+      String id, String model, Mode mode, Purpose purpose, int reserve, java.util.UUID snapshot) {
+    return db.queryForObject(
+        """
+        insert into decisions(portfolio,model,mode_id,purpose,reserved,snapshot_id,verdict,at_time)
+        values(?,?,?,?,?,?,'Ошибка или нет ответа',clock_timestamp()) returning id
+        """,
+        Long.class,
+        id,
+        model,
+        mode == null ? null : mode.name(),
+        purpose.name(),
+        reserve,
+        snapshot);
   }
 
   public void tokens(long key, int count) {
-    if (count < 0 || db.update("update decisions set tokens=? where id=? and tokens is null", count, key) != 1)
-      throw new IllegalStateException("Неверное списание токенов");
+    if (count < 0
+        || db.update(
+                "update decisions set tokens=?,accounted_at=clock_timestamp() where id=? and tokens is null",
+                count,
+                key)
+            != 1) throw new IllegalStateException("Неверное списание токенов");
   }
 
   public void reject(long key, String reason) {
