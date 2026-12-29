@@ -55,6 +55,42 @@ class SberHistoryTest {
     assertThrows(java.io.IOException.class, () -> history.load(end, SberMarket.Frame.M1));
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(SberMarket.Frame.class)
+  void proRequestsBoundedPagesAndOnlyClosedCandles(SberMarket.Frame frame) throws Exception {
+    var api = mock(TInvestClient.class);
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    var end = Instant.parse("2026-03-16T12:00:00Z");
+    var start = end.minusSeconds(160L * frame.seconds());
+    var schedule = mapper.createObjectNode();
+    schedule.putArray("exchanges").addObject().put("exchange", "MOEX")
+        .putArray("days").addObject().put("isTradingDay", true)
+        .put("startTime", start.toString()).put("endTime", end.toString());
+    when(api.stock(eq("InstrumentsService/TradingSchedules"), any())).thenReturn(schedule);
+    when(api.stock(eq("MarketDataService/GetCandles"), any())).thenAnswer(call -> {
+      Map<String, Object> request = call.getArgument(1);
+      assertEquals(TInvestClient.FIGI, request.get("instrumentId"));
+      assertEquals(frame.interval(), request.get("interval"));
+      var from = Instant.parse(request.get("from").toString());
+      var to = Instant.parse(request.get("to").toString());
+      assertFalse(to.isAfter(end));
+      assertTrue(Duration.between(from, to).toSeconds() / frame.seconds() <= 2400);
+      var response = mapper.createObjectNode();
+      var candles = response.putArray("candles");
+      for (var t = start; t.isBefore(end); t = t.plusSeconds(frame.seconds())) {
+        var bar = candles.addObject().put("isComplete", true).put("time", t.toString())
+            .put("volume", "10");
+        for (String column : List.of("open", "high", "low", "close"))
+          bar.putObject(column).put("units", "300");
+      }
+      candles.addObject().put("isComplete", false).put("time", end.toString());
+      return response;
+    });
+    var data = new SberHistory(api, "").load(end.plusSeconds(5), frame);
+    assertEquals(160, data.bars().size());
+    assertEquals(end.minusSeconds(frame.seconds()), data.bars().getLast().start());
+  }
+
   @Test
   void ignoresClosedSessionsButFindsHolesWithinTradingHours() {
     var t = Instant.EPOCH;
