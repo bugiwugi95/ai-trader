@@ -73,7 +73,7 @@ public record ShadowBook(
             e -> {
               var d = StrategyRegistry.definition(e.spec().id(), e.spec().version());
               return d.regimes().contains(regime)
-                  && (!paperMode || e.approved() && !e.hours().isEmpty())
+                  && (!paperMode || !e.hours().isEmpty())
                   && d.frames().contains(e.frame())
                   && s.market().frames().containsKey(e.frame())
                   && e.profit().signum() > 0

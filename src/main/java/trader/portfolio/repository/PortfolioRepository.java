@@ -373,7 +373,7 @@ public class PortfolioRepository {
     var p = plan.proposal();
     if (!db.queryForObject(
         """
-        select admission='APPROVED' from strategy_versions where strategy_id=? and version=? for share
+        select admission<>'BLOCKED' from strategy_versions where strategy_id=? and version=? for share
         """,
         Boolean.class,
         p.spec().id().name(),

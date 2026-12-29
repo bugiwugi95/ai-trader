@@ -223,7 +223,7 @@ public record ReportService(
     if (memory.observation().isEmpty()) return text + "\nНет свежего наблюдения для нового плана.";
     if (portfolios.load(properties.id(Market.STOCK, Mode.MULTI_AGENT)).qty().signum() == 0
         && !memory.hasWindow(ZonedDateTime.now(ZoneId.of("Europe/Moscow")).getHour()))
-      return text + "\nНет допуска на текущий час МСК. Нужны одобренная версия стратегии и два проверенных независимых периода с прибылью в этот час.";
+      return text + "\nНет допуска на текущий час МСК. Java проверяет два независимых периода с прибылью в этот час.";
     return text + "\nPaper · нужны подтверждения исследований, одобрение и проверка риска Java.";
   }
 

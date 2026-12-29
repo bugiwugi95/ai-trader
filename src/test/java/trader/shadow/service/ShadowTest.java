@@ -155,20 +155,31 @@ class ShadowTest {
 
   private void evidence(int day) throws Exception {
     var s = book.snapshot("HOURLY");
+    // Align the first out-of-sample trade with the current MSK hour on separate past days.
+    var start = s.captured().truncatedTo(java.time.temporal.ChronoUnit.HOURS)
+        .minus(Duration.ofDays(10 - day)).minusSeconds(144 * 60L);
     var bars = new ArrayList<Candle>();
     for (int i = 0; i < 180; i++) {
       double p = fixture.shorted ? 500 - i : 200 + i;
-      var at = Instant.ofEpochSecond(day * 86400L + i * 60L);
+      var at = start.plusSeconds(i * 60L);
       bars.add(
           fixture.shorted
               ? new Candle(at, p, p, p - 1, p - 1, 100)
               : new Candle(at, p, p + 1, p, p + 1, 100));
     }
-    agents.research(s, new Dataset("SYNTHETIC:TEST", Frame.M1, bars));
+    agents.research(s, new Dataset(book.paperMode() ? "TINVEST:SBER" : "SYNTHETIC:TEST", Frame.M1, bars));
     assertEquals(
         4,
         db.queryForObject(
             "select count(*) from agent_experiments where snapshot=?", Integer.class, s.id()));
+    if (book.paperMode()) {
+      assertEquals(day + 1, memory.evidence().size());
+      assertEquals(2, db.queryForObject("""
+          select count(*) from backtest_results b join agent_experiments x on x.hypothesis=b.hypothesis_id
+          where x.snapshot=? and b.review_status='VALIDATED'
+          """, Integer.class, s.id()));
+      return;
+    }
     assertEquals(day, memory.evidence().size());
     db.update(
         """
@@ -219,7 +230,6 @@ class ShadowTest {
             market.market);
     agents.observe(book.snapshot("REGIME_CHANGED"));
     evidence();
-    db.update("update strategy_versions set admission='APPROVED' where strategy_id='BREAKOUT'");
     market.quote(300, Instant.now());
     int hour = Instant.now().atZone(ZoneId.of("Europe/Moscow")).getHour();
     assertFalse(memory.hasWindow(hour));
@@ -227,14 +237,9 @@ class ShadowTest {
     assertFalse(prompts.containsKey(Model.ULTRA));
     assertTrue(book.plans().live().isEmpty());
     evidence(1);
-    // Two disjoint reviewed periods and the selected profitable hour are simulated only in this
-    // test.
-    db.update(
-        """
-        update backtest_results set windows=jsonb_build_object(?::text,jsonb_build_object('profit',100))
-        where strategy_id='BREAKOUT' and review_status='VALIDATED'
-        """,
-        hour);
+    assertEquals("RESEARCH_ONLY", db.queryForObject(
+        "select admission from strategy_versions where strategy_id='BREAKOUT' and version=?",
+        String.class, shorted ? 2 : 1));
     assertTrue(memory.hasWindow(hour));
     market.quote(300, Instant.now());
     book.propose(book.snapshot("PLAN"), agents);
@@ -257,7 +262,7 @@ class ShadowTest {
                 fill,
                 null,
                 () -> true));
-    db.update("update strategy_versions set admission='APPROVED' where strategy_id='BREAKOUT'");
+    db.update("update strategy_versions set admission='RESEARCH_ONLY' where strategy_id='BREAKOUT'");
     db.update("update agent_memory set trust='REJECTED' where role='RESEARCHER'");
     assertFalse(
         book.portfolios()
@@ -362,6 +367,26 @@ class ShadowTest {
             String.class,
             live.plan().id()));
     assertTrue(prompts.isEmpty());
+  }
+
+  @Test
+  void paperRejectsMissingValidationProfitAndUnofficialHistory() throws Exception {
+    db.update("update settings set multi_paper=true");
+    for (String source : List.of("TINVEST:SBER", "LOCAL:UNVERIFIED")) {
+      var bars = new ArrayList<Candle>();
+      for (int i = 0; i < 180; i++) {
+        double price = source.equals("TINVEST:SBER") && i < 144 ? 200 : 200 + i;
+        bars.add(new Candle(Instant.ofEpochSecond(i * 60L), price, price, price, price, 100));
+      }
+      quote(300, Instant.now());
+      var s = book.snapshot("HOURLY");
+      agents.research(s, new Dataset(source, Frame.M1, bars));
+      assertTrue(memory.evidence().isEmpty());
+      assertEquals("UNREVIEWED", db.queryForObject("""
+          select h.review_status from research_hypotheses h join agent_experiments x on x.hypothesis=h.id
+          where x.snapshot=? and x.step=4
+          """, String.class, s.id()));
+    }
   }
 
   @Test
