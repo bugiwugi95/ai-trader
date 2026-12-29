@@ -121,16 +121,20 @@ public record ShadowBook(
     var current = portfolios.load(portfolio());
     if (current.cash().compareTo(s.portfolio().cash()) != 0
         || current.qty().compareTo(s.portfolio().qty()) != 0) return false;
-    if (p.action() == TradeAction.HOLD) return true;
+    if (p.action() == TradeAction.HOLD) return false;
     if (p.action() == TradeAction.CLOSE)
       return current.positionPlan() != null
           && Objects.equals(current.positionPlan(), s.portfolio().positionPlan())
           && plans.opening(current.positionPlan()).proposal().spec().equals(p.spec());
-    return current.qty().signum() == 0 && risk.limit(s.portfolio()).isEmpty() && admitted(s, plan);
+    return current.qty().signum() == 0 && risk.limit(s.portfolio()).isEmpty()
+        && (!paperMode || p.hourMsk() == s.captured().atZone(MSK).getHour()) && admitted(s, plan);
   }
 
   public void propose(Snapshot s, Agents agents) throws Exception {
-    var eligible = candidates(s, null);
+    boolean flat = s.portfolio().qty().signum() == 0;
+    int hour = s.captured().atZone(MSK).getHour();
+    var eligible = flat ? candidates(s, null).stream()
+        .filter(e -> !paperMode || e.hours().contains(hour)).toList() : List.<Evidence>of();
     var tests = new ArrayList<Evidence>();
     for (var a : eligible) {
       if (tests.size() >= 6) break;
@@ -154,7 +158,7 @@ public record ShadowBook(
               });
     }
     // No admissible entry and no position to close. Protection runs independently.
-    if (tests.isEmpty() && s.portfolio().qty().signum() == 0) return;
+    if (tests.isEmpty() && flat) return;
     var proposal =
         agents.plan(
             s,
@@ -166,7 +170,7 @@ public record ShadowBook(
                 "paper",
                 paperMode,
                 "hourMsk",
-                s.captured().atZone(MSK).getHour(),
+                hour,
                 "open",
                 s.portfolio().positionPlan() == null
                     ? List.of()

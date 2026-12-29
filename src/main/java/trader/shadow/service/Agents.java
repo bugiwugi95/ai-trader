@@ -85,7 +85,8 @@ public record Agents(
         Proposal.class,
         """
         Выбери frame из snapshot.market.frames. Для OPEN_LONG (v1) или OPEN_SHORT (v2)
-        скопируй spec и frame из candidates, hourMsk из hours. Для CLOSE бери spec и frame из open.
+        скопируй spec и frame из candidates, hourMsk из context. При открытой позиции
+        разрешены только CLOSE или HOLD. Для CLOSE скопируй spec и frame из open.
         Для HOLD всегда NO_TRADE версии 1 со значением 0, hourMsk из context, low и high равны цене.
         Для всех действий 0 < low <= high <= 1000000000, до 9 знаков после точки,
         seconds целое 30..3600, hourMsk целое 0..23. Пример формата:

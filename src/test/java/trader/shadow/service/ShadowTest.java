@@ -40,7 +40,7 @@ class ShadowTest {
   final DecisionRepository budgets = mock(DecisionRepository.class);
   final Map<Model, String> prompts = new EnumMap<>(Model.class);
   String review = "APPROVE";
-  boolean hold;
+  boolean hold, close;
   int high = 301;
   Agents agents;
 
@@ -73,6 +73,7 @@ class ShadowTest {
           json.replace("OPEN_LONG", "HOLD")
               .replace("BREAKOUT", "NO_TRADE")
               .replace("\"value\":5", "\"value\":0");
+    if (close && model == Model.ULTRA) json = json.replace("OPEN_LONG", "CLOSE");
     if (fixture.shorted)
       json = json.replace("OPEN_LONG", "OPEN_SHORT").replace("\"version\":1", "\"version\":2");
     return new AiProvider.Reply(100, true, json);
@@ -188,8 +189,8 @@ class ShadowTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-  void paperRoundTripWithRestartAndNoAiForExit(boolean shorted) throws Exception {
+  @org.junit.jupiter.params.provider.CsvSource({"false,false", "true,false", "false,true", "true,true"})
+  void paperRoundTripWithPlanOrProtectiveExit(boolean shorted, boolean planned) throws Exception {
     db.update("update settings set multi_paper=true");
     fixture.shorted = shorted;
     var market = new ShadowMarket();
@@ -269,6 +270,34 @@ class ShadowTest {
     var account = book.portfolios().load(book.portfolio());
     assertEquals(shorted ? PositionSide.SHORT : PositionSide.LONG, account.positionSide());
     assertEquals(40, account.qty().intValueExact());
+    if (planned) {
+      close = true;
+      agents.observe(book.snapshot("CONTROL"));
+      review = "VETO";
+      book.propose(book.snapshot("EXIT_VETO"), agents);
+      assertEquals("REJECTED", state());
+      assertEquals(40, book.portfolios().load(book.portfolio()).qty().intValueExact());
+      review = "APPROVE";
+      book.propose(book.snapshot("EXIT"), agents);
+      var exit = book.plans().live().orElseThrow();
+      assertEquals(TradeAction.CLOSE, exit.plan().proposal().action());
+      assertTrue(prompts.get(Model.ULTRA).contains("\"candidates\":[]"));
+      var fresh = Instant.now();
+      market.quote(300, fresh);
+      book.tick(exit, fresh);
+      assertEquals("EXECUTED", state());
+      assertTrue(book.plans().live().isEmpty());
+      var flat = book.portfolios().load(book.portfolio());
+      assertEquals(PositionSide.FLAT, flat.positionSide());
+      assertTrue(flat.realized().signum() < 0);
+      assertEquals(2, db.queryForObject(
+          "select count(*) from orders o join trades t on t.order_id=o.id where position_plan=?",
+          Integer.class, live.plan().id()));
+      assertEquals("PLAN", db.queryForObject(
+          "select exit_reason from orders where position_plan=? and action='CLOSE'",
+          String.class, live.plan().id()));
+      return;
+    }
     db.update("update settings set running=false,multi_paper=false,generation=generation+1");
     var restarted =
         new ShadowBook(

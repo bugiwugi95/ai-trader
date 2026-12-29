@@ -35,11 +35,10 @@ public class PortfolioRepository {
     db.update(
         """
         update settings set owner_id=?,generation=generation+1,
-          running=running and multi_paper=? and config is not distinct from ?::jsonb,config=?::jsonb,multi_paper=?
+          running=running and config is not distinct from ?::jsonb,config=?::jsonb,multi_paper=?
         where id=1
         """,
         INSTANCE,
-        multiPaper,
         config,
         config,
         multiPaper);

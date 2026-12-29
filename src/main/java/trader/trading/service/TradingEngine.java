@@ -111,6 +111,8 @@ public class TradingEngine {
         log.warn("event=quotes_failed market={} error={}", market, e.getClass().getSimpleName());
       }
       for (var mode : properties.modes()) {
+        // MULTI_AGENT has its own market events, plan lifecycle and paper fills.
+        if (mode == Mode.MULTI_AGENT && !properties.demo()) continue;
         String id = properties.id(market, mode);
         try {
           results.add(step(id, market, mode, snapshot));

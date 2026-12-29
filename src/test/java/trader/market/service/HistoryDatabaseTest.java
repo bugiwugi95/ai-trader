@@ -32,16 +32,6 @@ class HistoryDatabaseTest {
     var history = new SberHistory(api, "", db, mapper);
     var first = Instant.parse("2025-05-01T00:00:00Z");
     var end = first.plus(Duration.ofDays(5));
-    var schedule = mapper.createObjectNode();
-    var days = schedule.putArray("exchanges").addObject().put("exchange", "MOEX").putArray("days");
-    for (int i = 0; i < 5; i++) {
-      var start = first.plus(Duration.ofDays(i));
-      days.addObject()
-          .put("isTradingDay", true)
-          .put("startTime", start.toString())
-          .put("endTime", start.plusSeconds(3600).toString());
-    }
-    when(api.stock(eq("InstrumentsService/TradingSchedules"), any())).thenReturn(schedule);
     var calls = new AtomicInteger();
     when(api.stock(eq("MarketDataService/GetCandles"), any()))
         .thenAnswer(
@@ -70,6 +60,7 @@ class HistoryDatabaseTest {
     assertEquals(300, data.bars().size());
     assertEquals(6, calls.get());
     assertEquals(data, history.load(end, SberMarket.Frame.M1));
-    assertEquals(6, calls.get());
+    // Only the newest, potentially incomplete session needs refreshing.
+    assertEquals(7, calls.get());
   }
 }
