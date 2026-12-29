@@ -162,3 +162,35 @@ begin
 end $$;
 create trigger shadow_version_guard before update on shadow_plans
 for each row execute function protect_shadow_version();
+
+--changeset trader:10
+alter table orders add column short_leg boolean not null default false,
+  add column position_plan uuid, add column realized numeric, add column exit_reason text;
+alter table orders alter column action set expression as
+  (case when short_leg then case side when 'SELL' then 'OPEN_SHORT' else 'CLOSE' end
+        when side='BUY' then 'OPEN_LONG' when side='SELL' then 'CLOSE' end);
+create unique index plan_once on orders(plan_id) where plan_id is not null;
+create unique index close_once on orders(position_plan) where action='CLOSE' and position_plan is not null;
+create table sber_history (
+  frame text not null, start_at timestamptz not null, candle jsonb not null,
+  primary key(frame,start_at)
+);
+create table agent_daily (
+  day date not null, role text not null, trust text not null, count bigint not null,
+  primary key(day,role,trust)
+);
+alter table agent_memory add column plan_snapshot uuid;
+create index agent_expiry on agent_memory(expires);
+
+--changeset trader:11
+alter table settings add column multi_paper boolean not null default false;
+alter table agent_memory add column dataset text references research_datasets;
+alter table agent_experiments add column step int check(step between 1 and 4);
+create unique index experiment_step on agent_experiments(snapshot,step);
+
+--changeset trader:12
+alter table decisions add column accounted_at timestamptz;
+create index decision_accounting on decisions ((coalesce(accounted_at,at_time)));
+
+--changeset trader:13
+alter table orders add column submitted_generation bigint;
