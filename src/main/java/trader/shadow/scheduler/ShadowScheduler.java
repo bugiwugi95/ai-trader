@@ -29,6 +29,7 @@ public final class ShadowScheduler {
       planning = new AtomicBoolean(),
       researching = new AtomicBoolean();
   private long generation = Long.MIN_VALUE;
+  private Instant lastPlan = Instant.EPOCH;
   private Instant nextObservation = Instant.EPOCH;
   private Instant control = Instant.EPOCH, nextPlan = Instant.EPOCH, nextResearch = Instant.EPOCH;
 
@@ -138,7 +139,7 @@ public final class ShadowScheduler {
   }
 
   private void schedulePlan(Instant now, boolean change, java.util.Optional<Live> live) {
-    if (change) nextPlan = now;
+    if (change) nextPlan = lastPlan.plusSeconds(60);
     // Check entry windows only when planning is due. Protection already ran above.
     if (!now.isBefore(nextPlan)
         && book.paperMode()
@@ -151,6 +152,7 @@ public final class ShadowScheduler {
     if (!now.isBefore(nextPlan)
         && !planning.get()
         && (live.isEmpty() || book.plans().live().isEmpty())) {
+      lastPlan = now;
       nextPlan = now.plusSeconds(180);
       launch(planning, () -> book.propose(book.snapshot("PLAN"), agents));
     }
@@ -160,8 +162,8 @@ public final class ShadowScheduler {
     if ((event.get() != null || !now.isBefore(control))
         && !observing.get()
         && !now.isBefore(nextObservation)) {
-      nextObservation = now.plusSeconds(30);
       var trigger = event.getAndSet(null);
+      nextObservation = now.plusSeconds(trigger != null && trigger.startsWith("CLOSE_") ? 60 : 30);
       control = now.plusSeconds(300);
       launch(
           observing,

@@ -23,7 +23,7 @@ public class TelegramUpdateRepository {
 
   public Edit edit() {
     return db.queryForObject(
-        "select editing_budget,proposed_tokens,confirmation from settings where id=1",
+        "select case when editing_budget in ('LITE','MAX','ULTRA','PRO') then editing_budget end,proposed_tokens,confirmation from settings where id=1",
         (rs, i) -> rs.getString(1) == null ? null : new Edit(TokenBudget.valueOf(rs.getString(1)),
             rs.getObject(2, Long.class), rs.getObject(3, Long.class)));
   }

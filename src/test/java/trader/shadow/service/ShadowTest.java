@@ -88,7 +88,7 @@ class ShadowTest {
     db.update("update settings set running=true");
     book.portfolios().init(book.portfolio(), 100000, Mode.MULTI_AGENT);
     when(budgets.reserve(
-            anyString(), anyString(), any(), any(), anyLong(), anyLong(), anyLong(), anyInt(), any()))
+            anyString(), anyString(), any(), any(), anyLong(), anyInt(), any()))
         .thenReturn(OptionalLong.of(1));
     agents =
         new Agents(
@@ -371,6 +371,10 @@ class ShadowTest {
     assertEquals(State.ACTIVE, live.state());
     assertEquals(4, prompts.size());
     assertFalse(prompts.get(Model.MAX).contains("reconsider"));
+    for (var prompt : prompts.values()) {
+      assertFalse(prompt.contains("## Допустимый результат"));
+      assertFalse(prompt.contains("## Источники знаний"));
+    }
     assertTrue(prompts.get(Model.MAX).contains("\"high\":302"));
     assertEquals(
         10,
@@ -513,7 +517,6 @@ class ShadowTest {
                 Model.LITE.id,
                 Mode.MULTI_AGENT,
                 Purpose.TRADING,
-                20000,
                 10000,
                 5000,
                 s.id())
@@ -529,7 +532,6 @@ class ShadowTest {
                 Model.LITE.id,
                 Mode.MULTI_AGENT,
                 Purpose.TRADING,
-                20000,
                 10000,
                 5000,
                 s.id())
@@ -539,7 +541,7 @@ class ShadowTest {
   @Test
   void exhaustedBudgetIsVisible() {
     when(budgets.reserve(
-            anyString(), anyString(), any(), any(), anyLong(), anyLong(), anyLong(), anyInt(), any()))
+            anyString(), anyString(), any(), any(), anyLong(), anyInt(), any()))
         .thenReturn(OptionalLong.empty());
     assertThrows(Exception.class, () -> agents.observe(book.snapshot("CONTROL")));
     assertTrue(prompts.isEmpty());

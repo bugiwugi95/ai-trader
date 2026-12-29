@@ -38,15 +38,21 @@ class SberHistoryTest {
         .put("isTradingDay", true)
         .put("startTime", Instant.EPOCH.toString())
         .put("endTime", Instant.ofEpochSecond(180 * 60L).toString());
+    var day = (com.fasterxml.jackson.databind.node.ObjectNode) schedule.at("/exchanges/0/days/0");
+    day.put("premarketStartTime", Instant.EPOCH.toString())
+        .put("premarketEndTime", Instant.ofEpochSecond(3600).toString())
+        .put("startTime", Instant.ofEpochSecond(3600).toString())
+        .put("closingAuctionStartTime", Instant.ofEpochSecond(180 * 60L).toString())
+        .put("endTime", Instant.ofEpochSecond(181 * 60L).toString());
     when(api.stock(eq("InstrumentsService/TradingSchedules"), any())).thenReturn(schedule);
     when(api.stock(eq("MarketDataService/GetCandles"), any())).thenReturn(response);
     var history = new SberHistory(api, "");
-    var end = Instant.ofEpochSecond(180 * 60L);
-    var data = history.load(end);
+    var end = Instant.ofEpochSecond(181 * 60L);
+    var data = history.load(end, SberMarket.Frame.M1);
     assertEquals(180, data.bars().size());
     assertEquals("TINVEST:SBER", data.source());
     candles.remove(0);
-    assertThrows(java.io.IOException.class, () -> history.load(end));
+    assertThrows(java.io.IOException.class, () -> history.load(end, SberMarket.Frame.M1));
   }
 
   @Test

@@ -83,7 +83,7 @@ public record ReportService(
       var models = gigaChat.checkModels();
       var out = new StringBuilder("Каталог GigaChat · " + date(Instant.now()) + " Самары");
       for (var b : TokenBudget.values())
-        if (b.model != null) out.append("\n").append(b.title)
+        out.append("\n").append(b.title)
             .append(models.contains(b.model.id) ? " · есть в каталоге" : " · отсутствует");
       return out + "\nБез генерации. Квота и доступ к ответам не проверялись.";
     } catch (RuntimeException unavailable) {
@@ -114,7 +114,14 @@ public record ReportService(
           .append("\nРасход ").append(count(balance.spent())).append(" · резерв ")
           .append(count(balance.reserved())).append(" · остаток ").append(count(balance.left()));
     }
-    out.append("\n\nНужны лимиты роли, направления и общий. Резерв от 1 536 токенов на запрос.")
+    out.append("\n\nСтатистика · расход + резерв");
+    for (String group : java.util.List.of("Общий", "Торговля", "Исследования")) {
+      long charged = usage.stream()
+          .filter(u -> group.equals("Общий") || group.equals("Торговля") == (u.purpose() == trader.config.TradingProperties.Purpose.TRADING))
+          .mapToLong(DecisionRepository.BudgetUsage::charged).sum();
+      out.append("\n").append(group).append(" · ").append(count(charged));
+    }
+    out.append("\nРезерв от 1 536 токенов на запрос.")
         .append("\nСброс расхода в 01:00 Самары (00:00 МСК). Лимиты сохраняются.")
         .append("\nБаланс GigaChat неизвестен. Проверьте бесплатную квоту перед увеличением.");
     if (experiment) out.append(AiFormatter.experiment(queries.usage()));

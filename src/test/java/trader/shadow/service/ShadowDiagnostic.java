@@ -46,7 +46,6 @@ class ShadowDiagnostic {
             1000,
             Model.PRO,
             1,
-            4 * cap,
             Map.of(Model.LITE, cap, Model.MAX, cap, Model.ULTRA, cap),
             Map.of(Model.PRO, cap),
             .75,
