@@ -46,7 +46,8 @@ record ReportService(
                 queries.lastContact(),
                 properties.demo(),
                 scheduler.failure(),
-                queries.pending()) + (managed() ? "\nЗащита Paper остаётся включённой при наличии свежих котировок." : "");
+                queries.pending()) + (command.equals("/stop") && !properties.demo()
+                    ? "\nЗащита открытых Paper-позиций остаётся включённой при наличии свежих котировок." : "");
         case "/portfolio", "/report" -> portfolioReports.portfolios(command.equals("/report"));
         case "/trades" -> portfolioReports.trades();
         case "/analysis" ->

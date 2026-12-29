@@ -200,7 +200,7 @@ public class TradingEngine {
           true);
     }
     if (decision.side() == Side.HOLD)
-      return executeDecision(id, market, mode, snapshot, portfolio, decision, snapshot.captured());
+      return executeDecision(id, market, mode, snapshot, portfolio, decision, snapshot.captured(), false);
     var quote = marketData.quote(market, snapshot);
     Instant deadline = quote.expires();
     portfolio.update(quote.price(), LocalDate.now(ZoneId.of("Europe/Moscow")));
@@ -214,7 +214,7 @@ public class TradingEngine {
         return new Result(id, market.symbol(), market.currency(), snapshot.time(), data,
             Side.HOLD, "Решение устарело", "Ожидание", Balance.of(portfolios.load(id)), true);
     }
-    return executeDecision(id, market, mode, snapshot, portfolio, decision, deadline);
+    return executeDecision(id, market, mode, snapshot, portfolio, decision, deadline, false);
   }
 
   private Result previousResult(
@@ -247,12 +247,12 @@ public class TradingEngine {
       Mode mode,
       MarketSnapshot snapshot,
       Portfolio portfolio,
-      AiDecisionService.Assessment decision, Instant deadline) {
+      AiDecisionService.Assessment decision, Instant deadline, boolean protective) {
     var data = snapshot.data();
     String outcome;
     boolean error = false;
     try {
-      outcome = execute(id, portfolio, market, mode, decision, snapshot, deadline);
+      outcome = execute(id, portfolio, market, mode, decision, snapshot, deadline, protective);
       portfolio = portfolios.load(id);
     } catch (RuntimeException e) {
       log.warn(
@@ -279,7 +279,7 @@ public class TradingEngine {
       Portfolio portfolio,
       Market market,
       Mode mode,
-      AiDecisionService.Assessment decision, MarketSnapshot snapshot, Instant deadline) {
+      AiDecisionService.Assessment decision, MarketSnapshot snapshot, Instant deadline, boolean protective) {
     Side side = decision.side();
     if (market == Market.STOCK && side == Side.SELL && portfolio.qty().signum() > 0) {
       var type = switch (decision.reason()) {
@@ -291,10 +291,13 @@ public class TradingEngine {
         events.publishEvent(new SberMarket.Event(type, Instant.now(), null, portfolio.mark().doubleValue()));
     }
     double quantity = risk.size(portfolio, market, side);
-    if (quantity > 0 && active())
+    boolean running = active();
+    boolean guard = !running && protective && side==Side.SELL && !properties.demo()
+        && !properties.external(market,mode) && portfolios.ownsEngine();
+    if (quantity > 0 && (running || guard))
       return orders.execute(
-          id, portfolio, market, mode, side, quantity, properties.offlineDemo(), decision.reason(), snapshot, deadline);
-    if (!active()) return "Движок остановлен";
+          id, portfolio, market, mode, side, quantity, properties.offlineDemo() || guard, decision.reason(), snapshot, deadline);
+    if (!running) return "Движок остановлен";
     return switch (side) {
       case HOLD -> "Ожидание";
       case SELL -> "Нет позиции для продажи";
@@ -312,8 +315,8 @@ public class TradingEngine {
     if (extremes != null) {
       // Retain transient breaches, never fill at an earlier observed extreme.
       for (var event : List.of(extremes.low, extremes.high)) {
-        if (event.at().toEpochMilli() <= p.openedMillis() || event.at().isAfter(quote.at())
-            || event.at().isBefore(Instant.now().minusSeconds(60))) continue;
+        if (event.at().toEpochMilli() <= p.openedMillis()) continue;
+        if (event.at().isAfter(quote.at())) throw new IllegalStateException("Нет новой цены");
         p.update(event.price(), today);
         crossed = risk.limit(p);
         if (!crossed.isEmpty()) break;
@@ -330,7 +333,7 @@ public class TradingEngine {
       snapshot = new MarketSnapshot(p.candle(), null, false, List.of(), quoteId, quote.at());
     }
     return executeDecision(id, market, mode, snapshot, p,
-        new AiDecisionService.Assessment(Side.SELL, limit), deadline);
+        new AiDecisionService.Assessment(Side.SELL, limit), deadline, true);
   }
 
   @EventListener
@@ -339,15 +342,23 @@ public class TradingEngine {
       case PRICE_UPDATED -> prices.updateAndGet(old -> new Extremes(
           old == null || event.price() <= old.low.price() ? event : old.low,
           old == null || event.price() >= old.high.price() ? event : old.high));
-      case CONNECTION_LOST, MARKET_STATUS_CHANGED, DATA_STALE -> prices.set(null);
       default -> { }
     }
   }
 
+  // Only the fixed-delay task accesses retry. Wait for a new quote after a disconnect.
+  private Extremes retry;
+
   @Scheduled(fixedDelay = 1000)
   void checkUpdates() {
     var batch = prices.getAndSet(null);
-    if (batch != null) protectPositions(batch);
+    if (batch == null) return;
+    if (retry != null) {
+      batch = new Extremes(batch.low.price()<=retry.low.price() ? batch.low : retry.low,
+          batch.high.price()>=retry.high.price() ? batch.high : retry.high);
+    }
+    retry = batch;
+    if (protectPositions(batch)) retry = null;
   }
 
   // Runs on another scheduler thread even while assess() waits for the provider.
@@ -356,8 +367,9 @@ public class TradingEngine {
     protectPositions(null);
   }
 
-  private void protectPositions(Extremes batch) {
-    if (!active()) return;
+  private boolean protectPositions(Extremes batch) {
+    if (!portfolios.ownsEngine() || properties.demo() && !active()) return true;
+    boolean processed = true;
     for (var market : properties.markets())
       for (var mode : properties.modes()) {
         if (batch != null && market != Market.STOCK) continue;
@@ -369,11 +381,14 @@ public class TradingEngine {
           // A stale or missing candle must not disable last-price protection.
           var snapshot = properties.demo() ? marketData.read(market)
               : new MarketSnapshot(p.candle(), null);
-          protect(id, market, mode, p, snapshot, batch);
+          var result = protect(id, market, mode, p, snapshot, batch);
+          if (result != null && result.error()) processed = false;
         } catch (RuntimeException e) {
+          processed = false;
           log.warn("event=protection_failed portfolio={} error={}", id, e.getClass().getSimpleName());
         }
       }
+    return processed;
   }
 
   @Scheduled(fixedDelay = 30000)

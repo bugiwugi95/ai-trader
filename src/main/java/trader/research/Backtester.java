@@ -129,14 +129,17 @@ public final class Backtester {
         double adverse = shorted ? bar.high : bar.low;
         double favorable = shorted ? bar.low : bar.high;
         boolean hitTarget = shorted ? valueOf(favorable).compareTo(target)<=0 : valueOf(favorable).compareTo(target)>=0;
-        if (!hitTarget && (shorted ? valueOf(adverse).compareTo(stop)<0 : valueOf(adverse).compareTo(stop)>0)) {
+        boolean raised = !hitTarget && (shorted ? valueOf(adverse).compareTo(stop)<0 : valueOf(adverse).compareTo(stop)>0);
+        if (raised) {
           // Neither fixed boundary hit. Use the higher drawdown path, peak before trough.
           mark(favorable,day);
           stop = stopPrice(shorted);
         }
-        if (shorted ? valueOf(adverse).compareTo(stop)>=0 : valueOf(adverse).compareTo(stop)<=0)
-          sell(bar,stop.doubleValue(),"STOP");
-        else {
+        if (shorted ? valueOf(adverse).compareTo(stop)>=0 : valueOf(adverse).compareTo(stop)<=0) {
+          double boundary = stop.doubleValue();
+          if (!raised) boundary = shorted ? Math.max(bar.open,boundary) : Math.min(bar.open,boundary);
+          sell(bar,boundary,"STOP");
+        } else {
           mark(adverse, day);
           if (hitTarget) sell(bar,target.doubleValue(),"TARGET");
           else {

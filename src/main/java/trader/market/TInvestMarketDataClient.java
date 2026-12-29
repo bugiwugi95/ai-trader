@@ -54,7 +54,9 @@ public final class TInvestMarketDataClient implements MarketDataProvider {
     if (properties.demo() || !properties.markets().contains(Market.STOCK)) return;
     try {
       enabled = portfolios.ownsEngine() && (portfolios.running() || portfolios.managedPosition(
-          properties.id(Market.STOCK,TradingProperties.Mode.MULTI_AGENT)));
+          properties.id(Market.STOCK,TradingProperties.Mode.MULTI_AGENT)) || properties.modes().stream()
+          .filter(mode -> mode!=TradingProperties.Mode.MULTI_AGENT && !properties.external(Market.STOCK,mode))
+          .anyMatch(mode -> portfolios.load(properties.id(Market.STOCK,mode)).qty().signum()>0));
       if (!enabled) {
         stream.close();
         book.status(false, Instant.now());

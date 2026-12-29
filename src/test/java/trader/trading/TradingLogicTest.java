@@ -440,6 +440,34 @@ class TradingLogicTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.EnumSource(value=Mode.class,names={"ALGO","SINGLE","CASCADE"})
+  void stoppedPaperRetainsBreachWhileWaitingForQuote(Mode mode) {
+    var repo=mock(PortfolioRepository.class);
+    when(repo.ownsEngine()).thenReturn(true);
+    when(repo.running()).thenReturn(false);
+    portfolio.apply(Side.BUY,new Portfolio.OrderFill(10,300,3));
+    when(repo.load(anyString())).thenAnswer(call -> new Portfolio(100000));
+    when(repo.load(properties.id(Market.STOCK,mode))).thenReturn(portfolio);
+    var provider=mock(MarketDataProvider.class);
+    var now=java.time.Instant.now();
+    when(provider.market()).thenReturn(Market.STOCK);
+    when(provider.quote()).thenThrow(new IllegalStateException()).thenReturn(new MarketDataProvider.Quote(301,now));
+    var orders=new OrderService(properties,repo,mock(TradingNotifier.class),List.of(),new PaperTradingService(properties));
+    var engine=new TradingEngine(properties,repo,risk,new MarketDataService(List.of(provider),properties),
+        orders,advisor,mock(trader.trading.repository.CycleRepository.class),event -> {});
+    engine.price(new SberMarket.Event(SberMarket.Type.PRICE_UPDATED,now.minusSeconds(1),null,270));
+    engine.price(new SberMarket.Event(SberMarket.Type.CONNECTION_LOST,now,null,0));
+    engine.checkUpdates();
+    verify(repo,never()).reserve(anyString(),any(),any(),anyBoolean());
+    engine.price(new SberMarket.Event(SberMarket.Type.PRICE_UPDATED,now,null,301));
+    engine.checkUpdates();
+    verify(repo).reserve(eq(properties.id(Market.STOCK,mode)),eq(portfolio),
+        argThat(o -> o.side()==Side.SELL && o.quantity()==10),eq(true));
+    assertEquals(301,portfolio.mark().doubleValue());
+    verifyNoInteractions(giga);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(doubles = {270, 330})
   void transientLimitUsesLatestPriceAndOneIntent(double extreme) {
     var repo = mock(PortfolioRepository.class);

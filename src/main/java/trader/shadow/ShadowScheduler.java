@@ -135,7 +135,7 @@ final class ShadowScheduler {
       launch(researching,() -> {
         book.memory().compact();
         if (agents.resumeResearch()) return;
-        var frame = SberMarket.Frame.values()[(int)Math.floorMod(now.getEpochSecond()/3600,4)];
+        var frame = SberMarket.Frame.values()[Math.floorMod(now.getEpochSecond()/3600,4)];
         trader.research.Backtester.Dataset data;
         try {
           data = history.load(now,frame);

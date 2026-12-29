@@ -27,7 +27,7 @@ public record OrderService(
       Mode mode,
       Side side,
       double qty,
-      boolean offline,
+      boolean allowWhileStopped,
       String reason,
       trader.market.MarketDataService.MarketSnapshot snapshot,
       java.time.Instant deadline) {
@@ -38,7 +38,7 @@ public record OrderService(
         .getBytes(java.nio.charset.StandardCharsets.UTF_8));
     var order = new PendingOrder(intent, side, qty, snapshot.id(),
         snapshot.data() == null ? null : java.math.BigDecimal.valueOf(snapshot.data().price()), deadline);
-    if (!portfolios.reserve(id, portfolio, order, offline))
+    if (!portfolios.reserve(id, portfolio, order, allowWhileStopped))
       return "Остановка или заявка уже зарегистрирована";
     if (properties.external(market, mode)) {
       if (!portfolios.running()) {

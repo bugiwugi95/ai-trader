@@ -104,14 +104,14 @@ public class PortfolioRepository {
   }
 
   @Transactional
-  public boolean reserve(String id, Portfolio portfolio, PendingOrder order, boolean offlineDemo) {
+  public boolean reserve(String id, Portfolio portfolio, PendingOrder order, boolean allowWhileStopped) {
     if (order.side == Side.HOLD || !Double.isFinite(order.quantity) || order.quantity <= 0
         || (order.side == Side.BUY ? portfolio.qty().signum() != 0
             : BigDecimal.valueOf(order.quantity).compareTo(portfolio.qty()) > 0))
       return false;
     if (!db.queryForObject("""
         select (running or ?) and generation=? and owner_id=? from settings where id=1 for update
-        """, Boolean.class, offlineDemo, portfolio.generation, INSTANCE)) return false;
+        """, Boolean.class, allowWhileStopped, portfolio.generation, INSTANCE)) return false;
     if (db.queryForObject("select revision from portfolios where id=? for update", Long.class, id)
         != portfolio.revision) return false;
     if (db.update("""
