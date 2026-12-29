@@ -139,8 +139,7 @@ public record ShadowBook(
         continue;
       }
       if (tests.contains(a)) continue;
-      eligible.stream()
-          .filter(a::confirms)
+      eligible.stream().filter(a::confirms)
           .findFirst()
           .ifPresent(
               b -> {
@@ -179,7 +178,7 @@ public record ShadowBook(
     long evidence = matches.isEmpty() ? 0 : matches.getFirst().result();
     long confirmation = 0;
     for (var a : matches) {
-      var other = matches.stream().filter(b -> a.confirms(b)).findFirst();
+      var other = matches.stream().filter(a::confirms).findFirst();
       if (other.isPresent()) {
         evidence = a.result();
         confirmation = other.get().result();

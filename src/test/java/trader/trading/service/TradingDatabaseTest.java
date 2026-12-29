@@ -258,6 +258,27 @@ class TradingDatabaseTest {
   }
 
   @Test
+  void switchingExecutionModeFencesOldWorkWithoutChangingControlsOrBudgets() {
+    db.update("""
+        update settings set running=true, halted=false, algo_enabled=true,
+          shadow_enabled=false, multi_paper=true where id=1
+        """);
+    db.update("insert into ai_limits values ('PRO',100000) on conflict do nothing");
+    var limits = decisions.limits();
+    long generation = db.queryForObject("select generation from settings", Long.class);
+    portfolios.configure(options);
+    assertEquals(generation + 1, db.queryForObject("select generation from settings", Long.class));
+    assertTrue(portfolios.running());
+    assertFalse(portfolios.algoDisabled());
+    assertFalse(portfolios.shadowRunning());
+    assertEquals(limits, decisions.limits());
+    db.update("update settings set running=false, halted=true, multi_paper=true");
+    portfolios.configure(options);
+    assertFalse(portfolios.running());
+    assertTrue(portfolios.halted());
+  }
+
+  @Test
   void disabledMultiAgentDoesNotTradeOrSpend() {
     String id = options.id(Market.STOCK, Mode.MULTI_AGENT);
     portfolios.init(id, 100000, Mode.MULTI_AGENT);

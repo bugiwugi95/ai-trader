@@ -70,7 +70,8 @@ public record SberHistory(
       for (Instant right = end; right.isAfter(from); ) {
         var left = right.minus(page);
         if (left.isBefore(from)) left = from;
-        if (right.isAfter(cachedEnd) || left.isBefore(cachedStart))
+        if (right.isAfter(cachedEnd) || left.isBefore(cachedStart)
+            || bars.subMap(left, true, right, false).isEmpty())
           fetch(frame, left, right, bars);
         while (bars.size() > 5000) bars.pollFirstEntry();
         if (bars.size() == 5000 && !bars.firstKey().isBefore(left)) break;
