@@ -32,9 +32,10 @@ public final class SberMarket {
   }
 
   public record Event(Type type, Instant at, Frame frame, double price) {}
-  record Bar(long start, double close, long volume) {
+  record Bar(long start, double close, long volume, double high) {
+    Bar(long start, double close, long volume) { this(start, close, volume, close); }
     Bar {
-      if (start < 0 || !Double.isFinite(close) || close <= 0 || volume < 0)
+      if (start < 0 || !Double.isFinite(close) || close <= 0 || volume < 0 || !Double.isFinite(high) || high < close)
         throw new IllegalArgumentException("Некорректная свеча");
     }
   }
@@ -96,7 +97,7 @@ public final class SberMarket {
     throw new IllegalStateException("Нет актуальной цены SBER или открытой сессии");
   }
 
-  synchronized boolean invalidatedAfter(Instant captured) {
+  public synchronized boolean invalidatedAfter(Instant captured) {
     return interrupted.isAfter(captured);
   }
 
@@ -163,6 +164,30 @@ public final class SberMarket {
     }
     if (Double.compare(old.fast(), old.slow()) != Double.compare(next.fast(), next.slow()))
       events.publishEvent(new Event(Type.REGIME_CHANGED, end, frame, latest.close));
+  }
+
+  public record View(Quote quote, Map<Frame, TechnicalIndicators> frames, Map<Frame, Long> starts) {}
+
+  public synchronized View view(Instant now) {
+    var quote = current(now);
+    var frames = new EnumMap<Frame, TechnicalIndicators>(Frame.class);
+    var starts = new EnumMap<Frame, Long>(Frame.class);
+    indicators.forEach((frame, value) -> {
+      if (!due(frame, now)) {
+        frames.put(frame, value);
+        starts.put(frame, history.get(frame).lastKey());
+      }
+    });
+    if (frames.size() < 2 || quote.at().isAfter(now)) throw new IllegalStateException();
+    return new View(quote, Map.copyOf(frames), Map.copyOf(starts));
+  }
+
+  public synchronized TradingProperties.Side signal(Frame frame, trader.research.StrategyRegistry.Spec spec,
+      Instant now) {
+    var data = view(now).frames().get(frame);
+    if (data == null) throw new IllegalStateException();
+    var highs = history.get(frame).values().stream().map(Bar::high).toList();
+    return trader.research.StrategyRegistry.signal(spec, data, highs);
   }
 
   public synchronized Optional<TechnicalIndicators> indicators(Frame frame) {

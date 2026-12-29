@@ -90,3 +90,75 @@ create table backtest_results (
     check (review_status in ('UNREVIEWED','REJECTED','VALIDATED')),
   foreign key (strategy_id,version) references strategy_versions
 );
+
+--changeset trader:8
+create table agent_memory (
+  snapshot uuid not null,
+  role text not null,
+  model text not null,
+  prompt_version int not null,
+  skills jsonb not null,
+  facts jsonb not null,
+  generation bigint not null,
+  started timestamptz not null default clock_timestamp(),
+  available timestamptz,
+  expires timestamptz not null,
+  trust text not null default 'PENDING'
+    check (trust in ('PENDING','INTERPRETATION','HYPOTHESIS','REJECTED')),
+  result jsonb,
+  reason text,
+  primary key(snapshot,role)
+);
+create index agent_recent on agent_memory(role,started desc);
+create table agent_experiments (
+  snapshot uuid not null,
+  role text not null default 'RESEARCHER' check(role='RESEARCHER'),
+  hypothesis uuid primary key references research_hypotheses,
+  foreign key(snapshot,role) references agent_memory
+);
+create sequence shadow_version;
+create table shadow_plans (
+  id uuid not null,
+  version bigint not null unique,
+  snapshot uuid not null unique,
+  generation bigint not null,
+  plan jsonb not null,
+  state text not null check(state in ('DRAFT','REVIEW','APPROVED','ACTIVE','TRIGGERED',
+    'EXECUTED','REJECTED','EXPIRED','INVALIDATED','CANCELLED')),
+  history text[] not null default '{DRAFT}',
+  review jsonb,
+  reason text,
+  activated timestamptz,
+  entered timestamptz,
+  entry numeric,
+  quantity numeric,
+  finished timestamptz,
+  exit_price numeric,
+  net numeric,
+  primary key(id,version)
+);
+create unique index one_shadow on shadow_plans ((true))
+  where state in ('DRAFT','REVIEW','APPROVED','ACTIVE','TRIGGERED');
+
+--changeset trader:9 splitStatements:false
+create function protect_shadow_version() returns trigger language plpgsql as $$
+begin
+  if (new.id,new.version,new.snapshot,new.generation,new.plan)
+       is distinct from (old.id,old.version,old.snapshot,old.generation,old.plan)
+     or (new.review is distinct from old.review and
+         (old.state <> 'REVIEW' or old.review is not null or new.state not in ('APPROVED','REJECTED')))
+     or (new.state in ('APPROVED','ACTIVE','TRIGGERED','EXECUTED')
+         and (new.review->>'verdict') is distinct from 'APPROVE')
+     or not (case old.state
+       when 'DRAFT' then new.state in ('REVIEW','REJECTED','INVALIDATED')
+       when 'REVIEW' then new.state in ('APPROVED','REJECTED','INVALIDATED')
+       when 'APPROVED' then new.state in ('ACTIVE','INVALIDATED','REJECTED')
+       when 'ACTIVE' then new.state in ('TRIGGERED','CANCELLED','EXPIRED','INVALIDATED')
+       when 'TRIGGERED' then new.state in ('EXECUTED','EXPIRED','INVALIDATED')
+       else false end)
+  then raise exception 'Immutable shadow version or illegal transition';
+  end if;
+  return new;
+end $$;
+create trigger shadow_version_guard before update on shadow_plans
+for each row execute function protect_shadow_version();

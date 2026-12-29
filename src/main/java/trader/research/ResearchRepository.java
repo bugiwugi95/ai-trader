@@ -78,7 +78,7 @@ public class ResearchRepository {
           insert into backtest_results(hypothesis_id,dataset,strategy_id,version,parameters,metrics,windows,trades)
           select ?,?,strategy_id,version,?::jsonb,?::jsonb,?::jsonb,?::jsonb from strategy_versions
           where strategy_id=? and version=? and admission <> 'BLOCKED'
-          """, id, key, json(parameters), json(result.metrics()), json(ResearchTools.analyzeTradingWindows(result)),
+          """, id, key, json(parameters), json(ResearchTools.analyzeTradePerformance(result)), json(ResearchTools.analyzeTradingWindows(result)),
           json(result.trades()), spec.id().name(), spec.version()) != 1)
         throw new IllegalStateException("Нет разрешения на исследование");
     }

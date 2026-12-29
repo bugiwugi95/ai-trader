@@ -89,7 +89,7 @@ public final class TInvestMarketDataClient implements MarketDataProvider {
         Instant.parse(last.required("time").asText()));
   }
 
-  private static double price(JsonNode value) {
+  static double price(JsonNode value) {
     long units = Long.parseLong(value.required("units").asText());
     int nano = Integer.parseInt(value.path("nano").asText("0"));
     if (units < 0 || nano < 0 || nano >= 1_000_000_000) throw new IllegalArgumentException();
@@ -113,7 +113,7 @@ public final class TInvestMarketDataClient implements MarketDataProvider {
           if (bars.size() >= 2500) throw new IllegalStateException("Слишком много свечей");
           bars.add(new Bar(Instant.parse(bar.required("time").asText()).getEpochSecond(),
               price(bar.required("close")),
-              bar.required("volume").asLong(-1)));
+              bar.required("volume").asLong(-1), price(bar.required("high"))));
         }
         book.merge(frame, bars, now);
       } catch (RuntimeException e) {

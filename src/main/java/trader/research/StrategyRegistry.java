@@ -52,7 +52,7 @@ public final class StrategyRegistry {
   }
 
   // The caller supplies only completed history. Regime tags guide future selection, not fitting.
-  static Side signal(Spec spec, TechnicalIndicators data, List<Backtester.Candle> history) {
+  public static Side signal(Spec spec, TechnicalIndicators data, List<Double> highs) {
     return switch (spec.id) {
       case NO_TRADE -> Side.HOLD;
       case TREND_FOLLOWING -> data.side() == Side.BUY
@@ -60,10 +60,10 @@ public final class StrategyRegistry {
       case MEAN_REVERSION -> data.rsi() <= spec.value && data.price() < data.slow() ? Side.BUY
           : data.rsi() >= 50 || data.price() >= data.slow() ? Side.SELL : Side.HOLD;
       case BREAKOUT -> {
-        int end = history.size() - 1;
+        int end = highs.size() - 1;
         if (end < spec.value) yield Side.HOLD;
-        double high = history.subList(end - spec.value, end).stream()
-            .mapToDouble(Backtester.Candle::high).max().orElseThrow();
+        double high = highs.subList(end - spec.value, end).stream()
+            .mapToDouble(Double::doubleValue).max().orElseThrow();
         yield data.price() > high ? Side.BUY : data.price() < data.fast() ? Side.SELL : Side.HOLD;
       }
     };

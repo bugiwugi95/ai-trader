@@ -15,6 +15,7 @@ public class TelegramNavigation {
           Map.entry("/analysis", "🔍 Анализ рынка"),
           Map.entry("/report", "💰 Доходность"),
           Map.entry("/tokens", "🧮 Токены"),
+          Map.entry("/agents", "🧠 Shadow"),
           Map.entry("/settings", "⚙️ Настройки"),
           Map.entry("/run", "▶️ Запустить"),
           Map.entry("/stop", "⏹ Остановить"),
@@ -54,8 +55,10 @@ public class TelegramNavigation {
       case "/portfolio", "/report" ->
           rows.add(row("/trades", "/report".equals(screen) ? "/portfolio" : "/report"));
       case "/trades" -> rows.add(row("/portfolio", "/models"));
-      case "/models", "/tokens" ->
-          rows.add(row("/analysis", "/models".equals(screen) ? "/tokens" : "/models"));
+      case "/models", "/tokens" -> {
+        rows.add(row("/analysis", "/models".equals(screen) ? "/tokens" : "/models"));
+        rows.add(row("/agents"));
+      }
       default -> {}
     }
     if (!screen.equals("/start")) rows.add(row("/start"));

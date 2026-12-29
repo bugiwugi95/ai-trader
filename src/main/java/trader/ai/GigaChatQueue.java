@@ -38,7 +38,7 @@ public final class GigaChatQueue {
     CompletableFuture<Answer> result;
     synchronized (this) {
       if (properties.demo() || closed || key.snapshot == null || key.purpose == null
-          || key.model == null || prompt.isBlank() || prompt.length() > 4096)
+          || key.model == null || prompt.isBlank() || prompt.length() > (key.mode == Mode.MULTI_AGENT ? 12000 : 4096))
         throw new RejectedExecutionException();
       long millis = Math.min(95_000, Duration.between(Instant.now(), validUntil).toMillis());
       if (millis <= 0) throw new RejectedExecutionException("Задача устарела");
@@ -52,8 +52,11 @@ public final class GigaChatQueue {
       }
       result = new CompletableFuture<Answer>().orTimeout(millis, TimeUnit.MILLISECONDS);
       keys.add(key);
-      (key.purpose == Purpose.TRADING ? trading : research)
-          .addLast(new Job(key, prompt, validUntil, result));
+      var job = new Job(key,prompt,validUntil,result);
+      if (key.purpose == Purpose.RESEARCH) research.addLast(job);
+      else if (key.mode == Mode.MULTI_AGENT && (key.model == Model.ULTRA || key.model == Model.MAX))
+        trading.addFirst(job);
+      else trading.addLast(job);
       if (worker == null) worker = Thread.ofVirtual().name("gigachat").start(this::drain);
     }
     // CompletableFuture cancellation can invoke caller callbacks synchronously.
@@ -93,8 +96,10 @@ public final class GigaChatQueue {
 
   private Answer request(Job job) throws TimeoutException {
     Key k = job.key;
+    int reserve = k.mode == Mode.MULTI_AGENT
+        ? Math.max(RESERVE, job.prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length + 512) : RESERVE;
     long id = decisions.reserve(k.portfolio, k.model.id, k.mode, k.purpose, properties.totalLimit(),
-        properties.tokenLimit(k.model, k.purpose), RESERVE, k.snapshot)
+        properties.tokenLimit(k.model, k.purpose), reserve, k.snapshot)
         .orElseThrow(AiDecisionService.TokenLimitException::new);
     if (job.result.isDone() || !Instant.now().isBefore(job.expires)) {
       decisions.tokens(id, 0);
@@ -104,13 +109,13 @@ public final class GigaChatQueue {
       var reply = provider.ask(k.model, job.prompt);
       if (reply.tokens() < 1) throw new InvalidDecisionException("Неизвестен расход токенов");
       decisions.tokens(id, reply.tokens());
-      if (reply.tokens() > RESERVE) throw new InvalidDecisionException("Ответ превысил резерв токенов");
+      if (reply.tokens() > reserve) throw new InvalidDecisionException("Ответ превысил резерв токенов");
       if (!reply.complete()) throw new InvalidDecisionException("Генерация не завершена");
       if (job.result.isDone() || !Instant.now().isBefore(job.expires)) {
         decisions.reject(id, "Ответ устарел");
         throw new TimeoutException();
       }
-      if (k.purpose == Purpose.RESEARCH) decisions.complete(id, "Исследование", "{}");
+      if (k.mode != Mode.MULTI_AGENT && k.purpose == Purpose.RESEARCH) decisions.complete(id, "Исследование", "{}");
       return new Answer(id, reply);
     } catch (InvalidDecisionException e) {
       decisions.reject(id, e.getMessage());

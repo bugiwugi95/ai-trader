@@ -46,10 +46,18 @@ public class DecisionRepository {
       long total, long limit, int reserve, java.util.UUID snapshot) {
     if (!db.queryForObject("select owner_id=? from settings where id=1 for update",
         Boolean.class, trader.AiTraderApplication.INSTANCE)) return OptionalLong.empty();
+    if (mode == Mode.MULTI_AGENT && id != null && !db.queryForObject("""
+        select exists(select from agent_memory a join settings s using(generation)
+          where s.running and a.snapshot=? and a.model=? and a.trust='PENDING')
+        """,Boolean.class,snapshot,model)) return OptionalLong.empty();
     if (reserve < 1 || total < reserve || limit < reserve
         || used() > total - reserve || used(model, purpose) > limit - reserve)
       return OptionalLong.empty();
-    return OptionalLong.of(start(id, model, mode, purpose, reserve, snapshot));
+    long key = start(id, model, mode, purpose, reserve, snapshot);
+    if (mode == Mode.MULTI_AGENT && id != null)
+      db.update("update decisions set agent_role=(select role from agent_memory where snapshot=? and model=?) where id=?",
+          snapshot,model,key);
+    return OptionalLong.of(key);
   }
 
   public long start(String id, String model, Mode mode, Purpose purpose, int reserve,

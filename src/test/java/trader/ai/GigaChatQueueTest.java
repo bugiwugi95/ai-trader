@@ -46,6 +46,18 @@ class GigaChatQueueTest {
   }
 
   @Test
+  void planningPassesQueuedObservation() throws Exception {
+    var end = Instant.now().plusSeconds(10);
+    var first = queue.submit(key(Purpose.RESEARCH),"running",end);
+    assertTrue(started.await(2,TimeUnit.SECONDS));
+    var lite = queue.submit(new Key("test",Mode.MULTI_AGENT,Model.LITE,Purpose.TRADING,UUID.randomUUID()),"lite",end);
+    var ultra = queue.submit(new Key("test",Mode.MULTI_AGENT,Model.ULTRA,Purpose.TRADING,UUID.randomUUID()),"ultra",end);
+    release.countDown();
+    CompletableFuture.allOf(first,lite,ultra).get(2,TimeUnit.SECONDS);
+    assertEquals(List.of("running","ultra","lite"),calls);
+  }
+
+  @Test
   void serializedTradingBeforeResearchAndDeduplication() throws Exception {
     var running = key(Purpose.RESEARCH);
     Instant end = Instant.now().plusSeconds(10);

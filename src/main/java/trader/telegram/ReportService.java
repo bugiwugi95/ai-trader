@@ -21,6 +21,7 @@ record ReportService(
     CycleRepository cycles,
     TradingScheduler scheduler,
     DecisionRepository decisions,
+    trader.shadow.AgentMemory memory,
     PortfolioReportService portfolioReports) {
   boolean notificationsEnabled() {
     return cycles.notificationsEnabled();
@@ -64,6 +65,9 @@ record ReportService(
                             properties.confidence(),
                             properties.demo()))
                 .orElse("🤖 Решения ИИ\nПервого анализа ещё не было.");
+        case "/agents" -> "MULTI_AGENT · Shadow " + (!properties.demo() && properties.modes().contains(Mode.MULTI_AGENT)
+            && properties.markets().contains(Market.STOCK) && portfolios.running() ? "включён" : "выключен")
+            + "\n" + memory.status() + budgets(decisions.budgets());
         case "/tokens" -> {
           var last = cycles.latest();
           var usage = decisions.budgets();

@@ -31,6 +31,7 @@ class TelegramMenuTest {
 
   @Test
   void allCommands() {
+    assertTrue(reports.answer("/agents").contains("Shadow выключен"));
     for (String cmd : TelegramNavigation.MENU) assertFalse(reports.answer(cmd).isBlank());
   }
 

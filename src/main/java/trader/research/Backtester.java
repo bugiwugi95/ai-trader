@@ -76,7 +76,8 @@ public final class Backtester {
       if (i >= warmup && data.bars.get(i - 1).start.plusSeconds(data.frame.seconds()).equals(bar.start)) {
         var prefix = data.bars.subList(Math.max(0, i - 128), i);
         var prices = prefix.stream().map(Candle::close).toList();
-        signal = StrategyRegistry.signal(spec, TechnicalIndicators.of(prices, settings), prefix);
+        signal = StrategyRegistry.signal(spec, TechnicalIndicators.of(prices, settings),
+            prefix.stream().map(Candle::high).toList());
       }
       run.step(bar, signal, i == range.until - 1);
     }
