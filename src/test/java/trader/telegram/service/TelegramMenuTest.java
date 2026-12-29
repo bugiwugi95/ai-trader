@@ -55,7 +55,7 @@ class TelegramMenuTest {
   }
 
   @Test
-  void showsAllStrategiesWithoutOrders() {
+  void showsOnlyActiveStrategiesWithoutOrders() {
     var indicators = new TechnicalIndicators(281, 40, 290, 295, -5, -2, Side.SELL);
     var results =
         List.of("Алго", "GigaChat-2-Pro", "Каскад").stream()
@@ -79,14 +79,13 @@ class TelegramMenuTest {
     for (String text :
         List.of(
             "Обычный алгоритм",
-            "GigaChat Pro",
-            "Каскад",
             "Нет акций для продажи",
             "Продать",
             "RSI",
             "EMA",
-            "MACD",
-            "Следующий анализ")) assertTrue(message.contains(text));
+            "MACD")) assertTrue(message.contains(text));
+    assertFalse(message.contains("Каскад"));
+    assertFalse(message.contains("GigaChat Pro"));
     assertTrue(reports.answer("/status").contains(Ui.time(now)));
   }
 
@@ -141,7 +140,7 @@ class TelegramMenuTest {
       assertFalse(text.contains("Diagnostic"));
     }
     assertTrue(reports.answer("/tokens").contains("Исследования"));
-    assertTrue(reports.answer("/tokens").contains("ULTRA"));
+    assertTrue(reports.answer("/tokens").contains("Ultra"));
     assertTrue(reports.answer("/tokens").contains(Ui.count(before + 1800) + " / "));
     String trades = reports.answer("/trades");
     assertTrue(trades.contains("Тест"));
@@ -182,7 +181,7 @@ class TelegramMenuTest {
   }
 
   @Test
-  void onlyCallsFromCurrentCycleAppear() {
+  void historicalCallsAreNotAgentResults() {
     var name = "ДЕМО SBER Каскад";
     portfolios.init(name, 100000);
     var start = Instant.now().minusMillis(150);
@@ -204,11 +203,14 @@ class TelegramMenuTest {
         new CycleReport.Result(
             name, "SBER", "₽", 1L, null, Side.HOLD, "Демонстрация", "Ожидание", null, false);
     cycles.save(new CycleReport(start, start.plusSeconds(900), List.of(result), false));
-    assertTrue(reports.answer("/tokens").contains("Последний цикл: 264"));
-    assertTrue(reports.answer("/models").contains("GigaChat Lite"));
-    assertFalse(reports.answer("/models").contains("GigaChat Pro"));
+    assertTrue(reports.answer("/tokens").contains("GigaChat Lite · 264"));
+    var models = reports.answer("/models");
+    for (var role : List.of("Наблюдатель · Lite", "Трейдер · Ultra", "Контролёр · Max", "Исследователь · Pro"))
+      assertTrue(models.contains(role));
+    assertTrue(models.contains("Ожидает первого анализа"));
+    assertFalse(models.contains("Каскад"));
+    assertFalse(models.contains("MULTI_AGENT"));
     cycles.save(new CycleReport(Instant.now(), null, List.of(result), false));
-    assertTrue(reports.answer("/models").contains("GigaChat Lite"));
-    assertTrue(reports.answer("/tokens").contains("Последний цикл: 0"));
+    assertEquals(models, reports.answer("/models"));
   }
 }

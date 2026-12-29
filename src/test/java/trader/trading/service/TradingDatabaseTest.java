@@ -268,6 +268,7 @@ class TradingDatabaseTest {
   @Test
   void persistedUnknownCostAndIndependentResearchBudget() {
     String id = options.id(Market.STOCK, Mode.SINGLE);
+    portfolios.init(id, 100000, Mode.SINGLE);
     String model = Model.PRO.id;
     long key =
         decisions

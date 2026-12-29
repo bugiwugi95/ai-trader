@@ -207,6 +207,26 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
     return evidence().stream().anyMatch(e -> e.approved() && e.hours().contains(hour));
   }
 
+  public record LastResult(AgentRole role, Instant at, boolean current, String trust,
+                           String reason, JsonNode result, Instant planExpiry) {}
+
+  public List<LastResult> latestRoles() {
+    return db.query(
+        """
+        select a.role, coalesce(a.available,a.started),
+          s.running and a.generation=s.generation and a.expires>statement_timestamp(),
+          a.trust,a.reason,a.result,p.plan->'expires'
+        from settings s cross join (values ('OBSERVER'),('TRADER'),('REVIEWER'),('RESEARCHER')) r(wanted)
+        cross join lateral (select * from agent_memory where role=r.wanted order by started desc limit 1) a
+        left join shadow_plans p on p.snapshot=a.snapshot and a.role='TRADER'
+        where s.id=1
+        """,
+        (rs, i) -> new LastResult(AgentRole.valueOf(rs.getString(1)), rs.getTimestamp(2).toInstant(),
+            rs.getBoolean(3), rs.getString(4), rs.getString(5),
+            read(Objects.toString(rs.getString(6), "{}"), JsonNode.class),
+            rs.getString(7) == null ? null : read(rs.getString(7), Instant.class)));
+  }
+
   public String status() {
     var lines =
         db.query(

@@ -16,35 +16,12 @@ public final class PortfolioFormatter {
   }
 
   public static String portfolio(String id, Portfolio p, PositionStats stats) {
-    if (p.shorted())
-      return "<b>"
-          + strategy(id)
-          + "</b> · SHORT "
-          + quantity(p.qty())
-          + " шт.\nВход "
-          + amount(p.entry())
-          + " · цена "
-          + amount(p.mark())
-          + "\nОбеспечение "
-          + amount(p.collateral())
-          + " · обязательство "
-          + amount(p.liability())
-          + "\nКапитал "
-          + amount(p.equity())
-          + " · PnL "
-          + signed(p.unrealized());
-    var value = p.qty().multiply(p.mark());
-    String position =
-        p.qty().signum() == 0
-            ? "Открытых позиций нет"
-            : "Сбербанк · "
-                + quantity(p.qty())
-                + " шт.\nЦена покупки: "
-                + (stats.purchasePrice() == null ? "нет данных" : amount(stats.purchasePrice()))
-                + "\nЦена сейчас: "
-                + amount(p.mark())
-                + "\nСтоимость позиции: "
-                + amount(value);
+    String position = p.qty().signum() == 0 ? "Открытых позиций нет"
+        : (p.shorted() ? "Short" : "Long") + " · " + quantity(p.qty()) + " шт."
+            + "\nВход " + amount(p.entry()) + " · оценка " + amount(p.mark())
+            + "\nПо позиции " + signed(p.unrealized())
+            + (p.shorted() ? "\nОбеспечение " + amount(p.collateral())
+                + " · долг " + amount(p.liability()) : "");
     return "<b>"
         + strategy(id)
         + "</b>\nНачальный капитал: "
@@ -53,11 +30,9 @@ public final class PortfolioFormatter {
         + amount(p.equity())
         + "\nСвободные деньги: "
         + amount(p.cash())
-        + "\nСтоимость акций: "
-        + amount(value)
         + "\nОбщая прибыль: "
         + signed(p.equity().subtract(p.initial()))
-        + "\nДоходность: "
+        + " · "
         + percent(p.change(p.initial()))
         + "\nСделок: "
         + stats.trades()
@@ -74,7 +49,7 @@ public final class PortfolioFormatter {
         + signed(p.equity().subtract(p.initial()))
         + " · "
         + percent(p.change(p.initial()))
-        + "\nОт максимума: "
+        + "\nПросадка от максимума: "
         + percent(p.change(p.peak()));
   }
 
@@ -83,7 +58,9 @@ public final class PortfolioFormatter {
         + " · "
         + strategy(t.portfolio())
         + "\n"
-        + (t.side() == Side.BUY ? "Покупка" : "Продажа")
+        + (t.shortLeg()
+            ? t.side() == Side.BUY ? "Закрытие Short" : "Открытие Short"
+            : t.side() == Side.BUY ? "Открытие Long" : "Закрытие Long")
         + " · "
         + quantity(t.quantity())
         + " шт. × "
@@ -91,7 +68,8 @@ public final class PortfolioFormatter {
         + "\nСумма: "
         + amount(t.quantity().multiply(t.price()))
         + " · комиссия "
-        + amount(t.fee());
+        + amount(t.fee())
+        + (t.realized() == null ? "" : "\nРезультат " + signed(t.realized()));
   }
 
   public static String receipt(Receipt r) {
@@ -99,7 +77,7 @@ public final class PortfolioFormatter {
     if (fill.qty() == 0) return "Заявка отменена · Сбербанк\n" + strategy(r.id());
     var qty = BigDecimal.valueOf(fill.qty());
     return "📈 <b>"
-        + (r.side() == Side.BUY ? "Покупка" : "Продажа")
+        + (r.side() == Side.BUY ? "Покупка · открытие Long" : "Продажа · закрытие Long")
         + " · Сбербанк</b>\n"
         + strategy(r.id())
         + "\n\nКоличество: "

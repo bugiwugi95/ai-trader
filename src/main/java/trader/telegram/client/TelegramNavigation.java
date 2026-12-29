@@ -15,7 +15,7 @@ public class TelegramNavigation {
           Map.entry("/analysis", "🔍 Анализ рынка"),
           Map.entry("/report", "💰 Доходность"),
           Map.entry("/tokens", "🧮 Токены"),
-          Map.entry("/agents", "🧠 Shadow"),
+          Map.entry("/agents", "🧠 Мультиагентная система"),
           Map.entry("/settings", "⚙️ Настройки"),
           Map.entry("/run", "▶️ Запустить"),
           Map.entry("/stop", "⏹ Остановить"),

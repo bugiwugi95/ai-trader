@@ -68,8 +68,9 @@ public record OrderService(
 
   public synchronized void reconcile() {
     for (var m : properties.markets())
-      for (var mode : properties.modes()) {
-        String id = properties.id(m, mode);
+      for (var account : properties.maintenanceIds(m).entrySet()) {
+        var mode = account.getValue();
+        String id = account.getKey();
         try {
           reconcile(id, m, mode);
         } catch (Exception e) {
@@ -88,7 +89,9 @@ public record OrderService(
       broker(market)
           .lookup(order.key())
           .ifPresent(fill -> finish(id, portfolio, order, fill, RECONCILED, false));
-    else if (!java.time.Instant.now().isBefore(order.deadline()))
+    else if (!java.time.Instant.now().isBefore(order.deadline())
+        || order.side() == Side.BUY
+            && (!properties.modes().contains(mode) || !id.equals(properties.id(market, mode))))
       finish(
           id,
           portfolio,

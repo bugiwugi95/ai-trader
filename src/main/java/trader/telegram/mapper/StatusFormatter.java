@@ -13,7 +13,7 @@ public final class StatusFormatter {
 
   public static String state(boolean running, boolean busy) {
     if (!running) return "⏹ Торговля остановлена";
-    return busy ? "🔄 Идёт анализ" : "🟢 Система работает";
+    return "🟢 Торговля запущена" + (busy ? " · идёт анализ алгоритма" : "");
   }
 
   public static String describe(CycleReport report) {
@@ -53,7 +53,7 @@ public final class StatusFormatter {
                     r ->
                         (CycleFormatter.indicators(r) == null && r.hasErrors()
                                 ? "ошибка связи"
-                                : "ответ получен")
+                                : CycleFormatter.indicators(r) == null ? "нет свежих данных" : "получены данные")
                             + " · "
                             + date(r.startedAt()))
                 .orElse("нет данных");
@@ -73,17 +73,16 @@ public final class StatusFormatter {
       note += ". Последний цикл прерван";
     return "📊 <b>Состояние</b>\n"
         + state
-        + "\nРежим: "
+        + "\nСбербанк · "
         + mode
-        + "\n\nПоследний цикл: "
+        + "\n\nПоследний цикл алгоритма: "
         + last.map(r -> date(r.startedAt())).orElse("нет данных")
         + "\n"
         + note
         + "\nУспешный анализ: "
         + success.map(r -> date(r.startedAt())).orElse("ещё не было")
-        + "\nСледующий анализ: "
-        + time(next)
-        + "\nВремя Самары\n\n<b>Последние проверки</b>\nТ-Инвестиции: "
+        + (next == null ? "" : "\nСледующий анализ: " + date(next))
+        + "\nВремя Самары\n\n<b>Последние события, не проверка связи</b>\nТ-Инвестиции: "
         + market
         + "\nGigaChat: "
         + ai

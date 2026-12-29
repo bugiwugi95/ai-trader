@@ -104,6 +104,20 @@ public record ShadowPlanRepository(AgentMemory memory) {
             AiTraderApplication.INSTANCE);
   }
 
+  public record Summary(TradingPlan plan, State state, String reason, boolean current) {}
+
+  public Optional<Summary> latest() {
+    return memory.db().query(
+        """
+        select p.plan,p.state,p.reason,s.running and p.generation=s.generation
+        from shadow_plans p cross join settings s where s.id=1
+        order by p.version desc limit 1
+        """,
+        (rs, i) -> new Summary(memory.read(rs.getString(1), TradingPlan.class),
+            State.valueOf(rs.getString(2)), rs.getString(3), rs.getBoolean(4)))
+        .stream().findFirst();
+  }
+
   public Optional<Live> live() {
     return memory
         .db()
