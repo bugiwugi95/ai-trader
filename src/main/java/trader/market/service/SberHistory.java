@@ -44,6 +44,18 @@ public record SberHistory(
     return load(now, frame, days * 1440);
   }
 
+  public Dataset researchWindow(Instant now, Frame frame) throws IOException {
+    var data = load(now, frame);
+    var bars = data.bars();
+    if (!data.source().equals("TINVEST:SBER") || bars.size() < 320) return data;
+    // Each frame recurs once per rotation. A full rolling H1 window overlaps for
+    // 90 days, longer than the 30-day evidence lifetime. Admission rechecks actual dates.
+    long rotation = now.getEpochSecond() / 3600 / Frame.values().length;
+    int half = bars.size() / 2;
+    return new Dataset(data.source(), frame, rotation % 2 == 0
+        ? bars.subList(0, half) : bars.subList(half, bars.size()));
+  }
+
   private Dataset load(Instant now, Frame frame, int minutes) throws IOException {
     Instant end = Instant.ofEpochSecond(now.getEpochSecond() / frame.seconds() * frame.seconds());
     Instant from = end.minusSeconds(minutes * 60L);

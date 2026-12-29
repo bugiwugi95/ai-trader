@@ -185,7 +185,7 @@ public final class ShadowScheduler {
             var frame = SberMarket.Frame.values()[Math.floorMod(now.getEpochSecond() / 3600, 4)];
             Backtester.Dataset data;
             try {
-              data = history.load(now, frame);
+              data = book.paperMode() ? history.researchWindow(now, frame) : history.load(now, frame);
             } catch (java.io.IOException | IllegalArgumentException unavailable) {
               var s = book.snapshot("HOURLY");
               book.memory()

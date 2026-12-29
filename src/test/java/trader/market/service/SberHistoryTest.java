@@ -108,7 +108,12 @@ class SberHistoryTest {
       }
       return result;
     });
-    var data = new SberHistory(api, "").load(end, SberMarket.Frame.H1);
+    var history = new SberHistory(api, "");
+    var data = history.load(end, SberMarket.Frame.H1);
+    var older = history.researchWindow(end.minus(Duration.ofHours(4)), SberMarket.Frame.H1);
+    var newer = history.researchWindow(end, SberMarket.Frame.H1);
+    assertTrue(older.bars().size() >= 160 && newer.bars().size() >= 160);
+    assertTrue(older.bars().getLast().start().isBefore(newer.bars().getFirst().start()));
     assertTrue(data.bars().size() > 160);
     assertEquals(end.minusSeconds(3600), data.bars().getLast().start());
     verify(api, never()).stock(eq("InstrumentsService/TradingSchedules"), any());

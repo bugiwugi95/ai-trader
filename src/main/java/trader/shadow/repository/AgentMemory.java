@@ -32,7 +32,13 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
       List<Integer> hours,
       boolean approved,
       Instant first,
-      Instant last) {}
+      Instant last) {
+    public boolean confirms(Evidence other) {
+      return spec.equals(other.spec) && frame == other.frame && !dataset.equals(other.dataset)
+          && (!last.plusSeconds(frame.seconds()).isAfter(other.first)
+              || !other.last.plusSeconds(frame.seconds()).isAfter(first));
+    }
+  }
 
   public String json(Object value) {
     return JsonWriter.write(mapper, value);
@@ -204,7 +210,10 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
   }
 
   public boolean hasWindow(int hour) {
-    return evidence().stream().anyMatch(e -> e.approved() && e.hours().contains(hour));
+    var rows = evidence().stream()
+        .filter(e -> e.approved() && e.hours().contains(hour) && e.profit().signum() > 0 && e.trades() > 0)
+        .toList();
+    return rows.stream().anyMatch(a -> rows.stream().anyMatch(a::confirms));
   }
 
   public record LastResult(AgentRole role, Instant at, boolean current, String trust,

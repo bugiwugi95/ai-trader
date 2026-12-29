@@ -89,12 +89,6 @@ public record ShadowBook(
         && (!paperMode || test.hours().contains(p.hourMsk()));
   }
 
-  private static boolean independent(Evidence a, Evidence b) {
-    return !a.dataset().equals(b.dataset())
-        && (!a.last().plusSeconds(a.frame().seconds()).isAfter(b.first())
-            || !b.last().plusSeconds(b.frame().seconds()).isAfter(a.first()));
-  }
-
   private boolean admitted(Snapshot s, TradingPlan plan) {
     var tests = candidates(s, plan).stream().filter(e -> matches(e, plan.proposal())).toList();
     return tests.stream()
@@ -104,7 +98,7 @@ public record ShadowBook(
                     && (!paperMode
                         || tests.stream()
                             .anyMatch(
-                                b -> b.result() == plan.confirmationId() && independent(a, b))));
+                                b -> b.result() == plan.confirmationId() && a.confirms(b))));
   }
 
   private boolean allowed(Snapshot s, TradingPlan plan) {
@@ -122,10 +116,12 @@ public record ShadowBook(
     if (current.cash().compareTo(s.portfolio().cash()) != 0
         || current.qty().compareTo(s.portfolio().qty()) != 0) return false;
     if (p.action() == TradeAction.HOLD) return false;
-    if (p.action() == TradeAction.CLOSE)
-      return current.positionPlan() != null
-          && Objects.equals(current.positionPlan(), s.portfolio().positionPlan())
-          && plans.opening(current.positionPlan()).proposal().spec().equals(p.spec());
+    if (p.action() == TradeAction.CLOSE) {
+      if (current.positionPlan() == null
+          || !current.positionPlan().equals(s.portfolio().positionPlan())) return false;
+      var open = plans.opening(current.positionPlan()).proposal();
+      return open.spec().equals(p.spec()) && open.frame() == p.frame();
+    }
     return current.qty().signum() == 0 && risk.limit(s.portfolio()).isEmpty()
         && (!paperMode || p.hourMsk() == s.captured().atZone(MSK).getHour()) && admitted(s, plan);
   }
@@ -144,12 +140,7 @@ public record ShadowBook(
       }
       if (tests.contains(a)) continue;
       eligible.stream()
-          .filter(
-              b ->
-                  a.spec().equals(b.spec())
-                      && a.frame() == b.frame()
-                      && independent(a, b)
-                      && !Collections.disjoint(a.hours(), b.hours()))
+          .filter(a::confirms)
           .findFirst()
           .ifPresent(
               b -> {
@@ -188,7 +179,7 @@ public record ShadowBook(
     long evidence = matches.isEmpty() ? 0 : matches.getFirst().result();
     long confirmation = 0;
     for (var a : matches) {
-      var other = matches.stream().filter(b -> independent(a, b)).findFirst();
+      var other = matches.stream().filter(b -> a.confirms(b)).findFirst();
       if (other.isPresent()) {
         evidence = a.result();
         confirmation = other.get().result();

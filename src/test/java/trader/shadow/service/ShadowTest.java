@@ -220,6 +220,8 @@ class ShadowTest {
     agents.observe(book.snapshot("REGIME_CHANGED"));
     evidence();
     db.update("update strategy_versions set admission='APPROVED' where strategy_id='BREAKOUT'");
+    int hour = Instant.now().atZone(ZoneId.of("Europe/Moscow")).getHour();
+    assertFalse(memory.hasWindow(hour));
     book.propose(book.snapshot("ONLY_ONE"), agents);
     assertFalse(prompts.containsKey(Model.ULTRA));
     assertTrue(book.plans().live().isEmpty());
@@ -231,7 +233,8 @@ class ShadowTest {
         update backtest_results set windows=jsonb_build_object(?::text,jsonb_build_object('profit',100))
         where strategy_id='BREAKOUT' and review_status='VALIDATED'
         """,
-        Instant.now().atZone(ZoneId.of("Europe/Moscow")).getHour());
+        hour);
+    assertTrue(memory.hasWindow(hour));
     book.propose(book.snapshot("PLAN"), agents);
     var live = book.plans().live().orElseThrow();
     assertEquals(State.ACTIVE, live.state());
