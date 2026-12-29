@@ -35,11 +35,10 @@ public class PortfolioRepository {
     db.update(
         """
         update settings set owner_id=?,generation=generation+1,
-          running=running and multi_paper=? and config is not distinct from ?::jsonb,config=?::jsonb,multi_paper=?
+          running=running and config is not distinct from ?::jsonb,config=?::jsonb,multi_paper=?
         where id=1
         """,
         INSTANCE,
-        multiPaper,
         config,
         config,
         multiPaper);
@@ -374,7 +373,7 @@ public class PortfolioRepository {
     var p = plan.proposal();
     if (!db.queryForObject(
         """
-        select admission='APPROVED' from strategy_versions where strategy_id=? and version=? for share
+        select admission<>'BLOCKED' from strategy_versions where strategy_id=? and version=? for share
         """,
         Boolean.class,
         p.spec().id().name(),

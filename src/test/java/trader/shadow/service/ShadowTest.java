@@ -40,7 +40,7 @@ class ShadowTest {
   final DecisionRepository budgets = mock(DecisionRepository.class);
   final Map<Model, String> prompts = new EnumMap<>(Model.class);
   String review = "APPROVE";
-  boolean hold;
+  boolean hold, close;
   int high = 301;
   Agents agents;
 
@@ -73,6 +73,7 @@ class ShadowTest {
           json.replace("OPEN_LONG", "HOLD")
               .replace("BREAKOUT", "NO_TRADE")
               .replace("\"value\":5", "\"value\":0");
+    if (close && model == Model.ULTRA) json = json.replace("OPEN_LONG", "CLOSE");
     if (fixture.shorted)
       json = json.replace("OPEN_LONG", "OPEN_SHORT").replace("\"version\":1", "\"version\":2");
     return new AiProvider.Reply(100, true, json);
@@ -154,20 +155,31 @@ class ShadowTest {
 
   private void evidence(int day) throws Exception {
     var s = book.snapshot("HOURLY");
+    // Align the first out-of-sample trade with the current MSK hour on separate past days.
+    var start = s.captured().truncatedTo(java.time.temporal.ChronoUnit.HOURS)
+        .minus(Duration.ofDays(10 - day)).minusSeconds(144 * 60L);
     var bars = new ArrayList<Candle>();
     for (int i = 0; i < 180; i++) {
       double p = fixture.shorted ? 500 - i : 200 + i;
-      var at = Instant.ofEpochSecond(day * 86400L + i * 60L);
+      var at = start.plusSeconds(i * 60L);
       bars.add(
           fixture.shorted
               ? new Candle(at, p, p, p - 1, p - 1, 100)
               : new Candle(at, p, p + 1, p, p + 1, 100));
     }
-    agents.research(s, new Dataset("SYNTHETIC:TEST", Frame.M1, bars));
+    agents.research(s, new Dataset(book.paperMode() ? "TINVEST:SBER" : "SYNTHETIC:TEST", Frame.M1, bars));
     assertEquals(
         4,
         db.queryForObject(
             "select count(*) from agent_experiments where snapshot=?", Integer.class, s.id()));
+    if (book.paperMode()) {
+      assertEquals(day + 1, memory.evidence().size());
+      assertEquals(2, db.queryForObject("""
+          select count(*) from backtest_results b join agent_experiments x on x.hypothesis=b.hypothesis_id
+          where x.snapshot=? and b.review_status='VALIDATED'
+          """, Integer.class, s.id()));
+      return;
+    }
     assertEquals(day, memory.evidence().size());
     db.update(
         """
@@ -188,8 +200,8 @@ class ShadowTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
-  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-  void paperRoundTripWithRestartAndNoAiForExit(boolean shorted) throws Exception {
+  @org.junit.jupiter.params.provider.CsvSource({"false,false", "true,false", "false,true", "true,true"})
+  void paperRoundTripWithPlanOrProtectiveExit(boolean shorted, boolean planned) throws Exception {
     db.update("update settings set multi_paper=true");
     fixture.shorted = shorted;
     var market = new ShadowMarket();
@@ -218,19 +230,18 @@ class ShadowTest {
             market.market);
     agents.observe(book.snapshot("REGIME_CHANGED"));
     evidence();
-    db.update("update strategy_versions set admission='APPROVED' where strategy_id='BREAKOUT'");
+    market.quote(300, Instant.now());
+    int hour = Instant.now().atZone(ZoneId.of("Europe/Moscow")).getHour();
+    assertFalse(memory.hasWindow(hour));
     book.propose(book.snapshot("ONLY_ONE"), agents);
     assertFalse(prompts.containsKey(Model.ULTRA));
     assertTrue(book.plans().live().isEmpty());
     evidence(1);
-    // Two disjoint reviewed periods and the selected profitable hour are simulated only in this
-    // test.
-    db.update(
-        """
-        update backtest_results set windows=jsonb_build_object(?::text,jsonb_build_object('profit',100))
-        where strategy_id='BREAKOUT' and review_status='VALIDATED'
-        """,
-        Instant.now().atZone(ZoneId.of("Europe/Moscow")).getHour());
+    assertEquals("RESEARCH_ONLY", db.queryForObject(
+        "select admission from strategy_versions where strategy_id='BREAKOUT' and version=?",
+        String.class, shorted ? 2 : 1));
+    assertTrue(memory.hasWindow(hour));
+    market.quote(300, Instant.now());
     book.propose(book.snapshot("PLAN"), agents);
     var live = book.plans().live().orElseThrow();
     assertEquals(State.ACTIVE, live.state());
@@ -251,7 +262,7 @@ class ShadowTest {
                 fill,
                 null,
                 () -> true));
-    db.update("update strategy_versions set admission='APPROVED' where strategy_id='BREAKOUT'");
+    db.update("update strategy_versions set admission='RESEARCH_ONLY' where strategy_id='BREAKOUT'");
     db.update("update agent_memory set trust='REJECTED' where role='RESEARCHER'");
     assertFalse(
         book.portfolios()
@@ -269,6 +280,35 @@ class ShadowTest {
     var account = book.portfolios().load(book.portfolio());
     assertEquals(shorted ? PositionSide.SHORT : PositionSide.LONG, account.positionSide());
     assertEquals(40, account.qty().intValueExact());
+    if (planned) {
+      close = true;
+      market.quote(300, Instant.now());
+      agents.observe(book.snapshot("CONTROL"));
+      review = "VETO";
+      book.propose(book.snapshot("EXIT_VETO"), agents);
+      assertEquals("REJECTED", state());
+      assertEquals(40, book.portfolios().load(book.portfolio()).qty().intValueExact());
+      review = "APPROVE";
+      book.propose(book.snapshot("EXIT"), agents);
+      var exit = book.plans().live().orElseThrow();
+      assertEquals(TradeAction.CLOSE, exit.plan().proposal().action());
+      assertTrue(prompts.get(Model.ULTRA).contains("\"candidates\":[]"));
+      var fresh = Instant.now();
+      market.quote(300, fresh);
+      book.tick(exit, fresh);
+      assertEquals("EXECUTED", state());
+      assertTrue(book.plans().live().isEmpty());
+      var flat = book.portfolios().load(book.portfolio());
+      assertEquals(PositionSide.FLAT, flat.positionSide());
+      assertTrue(flat.realized().signum() < 0);
+      assertEquals(2, db.queryForObject(
+          "select count(*) from orders o join trades t on t.order_id=o.id where position_plan=?",
+          Integer.class, live.plan().id()));
+      assertEquals("PLAN", db.queryForObject(
+          "select exit_reason from orders where position_plan=? and action='CLOSE'",
+          String.class, live.plan().id()));
+      return;
+    }
     db.update("update settings set running=false,multi_paper=false,generation=generation+1");
     var restarted =
         new ShadowBook(
@@ -327,6 +367,39 @@ class ShadowTest {
             String.class,
             live.plan().id()));
     assertTrue(prompts.isEmpty());
+  }
+
+  @Test
+  void paperRejectsMissingValidationProfitAndUnofficialHistory() throws Exception {
+    db.update("update settings set multi_paper=true");
+    for (String source : List.of("TINVEST:SBER", "LOCAL:UNVERIFIED")) {
+      var bars = new ArrayList<Candle>();
+      for (int i = 0; i < 180; i++) {
+        double price = source.equals("TINVEST:SBER") && i < 144 ? 200 : 200 + i;
+        bars.add(new Candle(Instant.ofEpochSecond(i * 60L), price, price, price, price, 100));
+      }
+      quote(300, Instant.now());
+      var s = book.snapshot("HOURLY");
+      agents.research(s, new Dataset(source, Frame.M1, bars));
+      assertTrue(memory.evidence().isEmpty());
+      assertEquals("UNREVIEWED", db.queryForObject("""
+          select h.review_status from research_hypotheses h join agent_experiments x on x.hypothesis=h.id
+          where x.snapshot=? and x.step=4
+          """, String.class, s.id()));
+    }
+  }
+
+  @Test
+  void marketRefreshAfterMinuteBoundaryRestoresTheSignal() {
+    var feed = new ShadowMarket();
+    var t = Instant.parse("2026-04-01T10:00:59Z");
+    feed.quote(300, t);
+    var next = t.plusSeconds(2);
+    assertThrows(IllegalStateException.class, () -> feed.market.view(next));
+    feed.quote(300, next);
+    var spec = new trader.research.strategy.StrategyRegistry.Spec(
+        trader.research.strategy.StrategyRegistry.Id.BREAKOUT, 1, 5);
+    assertEquals(Side.BUY, feed.market.signal(Frame.M1, spec, next));
   }
 
   private String state() {

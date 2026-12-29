@@ -116,6 +116,8 @@ class TelegramMenuTest {
     assertTrue(portfolios.algoDisabled());
     assertNull(commands.dispatch(++n, false, "/run", true));
     assertTrue(portfolios.halted());
+    var keyboard = new TelegramNavigation().keyboard("/settings").toString();
+    assertTrue(keyboard.contains("MULTI_AGENT ▶") && keyboard.contains("/shadow_on"));
     commands.dispatch(++n, true, "/shadow_on", true);
     assertTrue(portfolios.shadowRunning());
     assertTrue(portfolios.algoDisabled());

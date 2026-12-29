@@ -44,53 +44,48 @@ public record SberHistory(
     return load(now, frame, days * 1440);
   }
 
+  public Dataset researchWindow(Instant now, Frame frame) throws IOException {
+    var data = load(now, frame);
+    var bars = data.bars();
+    if (!data.source().equals("TINVEST:SBER") || bars.size() < 320) return data;
+    // Each frame recurs once per rotation. A full rolling H1 window overlaps for
+    // 90 days, longer than the 30-day evidence lifetime. Admission rechecks actual dates.
+    long rotation = now.getEpochSecond() / 3600 / Frame.values().length;
+    int half = bars.size() / 2;
+    return new Dataset(data.source(), frame, rotation % 2 == 0
+        ? bars.subList(0, half) : bars.subList(half, bars.size()));
+  }
+
   private Dataset load(Instant now, Frame frame, int minutes) throws IOException {
     Instant end = Instant.ofEpochSecond(now.getEpochSecond() / frame.seconds() * frame.seconds());
     Instant from = end.minusSeconds(minutes * 60L);
     String stage = "cache";
     try {
       var bars = history.cached(frame, from, end);
-      List<Session> sessions;
-      try {
-        sessions = schedule(from, end);
-      } catch (RuntimeException unavailable) {
-        logFailure("schedule", frame, unavailable);
-        // Without a calendar only a strictly continuous window ending at the cutoff is verifiable.
-        var left = end.minusSeconds(160L * frame.seconds());
-        if (left.isBefore(from)) throw new IOException("HISTORY_SOURCE", unavailable);
-        stage = "continuous";
-        var recent = bars.tailMap(left, true);
-        if (recent.size() < 160) fetch(frame, left, end, bars);
-        if (recent.size() != 160) throw new IOException("HISTORY_SOURCE", unavailable);
-        var expected = left;
-        for (var bar : recent.values()) {
-          if (!bar.start().equals(expected)) throw new IOException("HISTORY_GAP");
-          expected = expected.plusSeconds(frame.seconds());
-        }
-        return new Dataset("TINVEST:SBER", frame, List.copyOf(recent.values()));
-      }
+      // TradingSchedules only covers today and the coming week. Page historical candles directly.
       stage = "candles";
-      int pageDays = frame == Frame.M1 ? 1 : 7;
+      var page = Duration.ofDays(frame == Frame.M1 ? 1 : 7);
+      var cachedStart = bars.isEmpty() ? end : bars.firstKey();
+      var cachedEnd = bars.isEmpty() ? end : bars.lastKey().plusSeconds(frame.seconds());
       for (Instant right = end; right.isAfter(from); ) {
-        var left = right.minus(Duration.ofDays(pageDays));
+        var left = right.minus(page);
         if (left.isBefore(from)) left = from;
-        // The schedule, not a missing quote, determines which buckets need repair.
-        var missing = missing(bars, frame, left, right, sessions);
-        if (!missing.isEmpty()) {
+        if (right.isAfter(cachedEnd) || left.isBefore(cachedStart)
+            || bars.subMap(left, true, right, false).isEmpty())
           fetch(frame, left, right, bars);
-          missing = missing(bars, frame, left, right, sessions);
-          if (!missing.isEmpty()) {
-            stage = "repair";
-            fetch(frame, missing.getFirst(), missing.getLast().plusSeconds(frame.seconds()), bars);
-            stage = "candles";
-          }
-          if (!missing(bars, frame, left, right, sessions).isEmpty())
-            throw new IOException("HISTORY_GAP");
-        }
-        right = left;
         while (bars.size() > 5000) bars.pollFirstEntry();
         if (bars.size() == 5000 && !bars.firstKey().isBefore(left)) break;
+        right = left;
       }
+      stage = "repair";
+      // One bounded repair per gap, never interpolate a missing candle.
+      int repairs = 0;
+      for (var gap : gaps(bars.keySet(), frame).entrySet()) {
+        if (++repairs > 5) throw new IOException("HISTORY_GAP");
+        fetch(frame, gap.getKey(), gap.getValue(), bars);
+      }
+      if (!gaps(bars.keySet(), frame).isEmpty()) throw new IOException("HISTORY_GAP");
+      while (bars.size() > 5000) bars.pollFirstEntry();
       if (bars.size() < 160) throw new IOException("HISTORY_SHORT");
       return new Dataset("TINVEST:SBER", frame, List.copyOf(bars.values()));
     } catch (IOException | RuntimeException unavailable) {
@@ -113,71 +108,25 @@ public record SberHistory(
         stage, frame, root.getClass().getSimpleName(), code);
   }
 
-  record Session(Instant start, Instant end, Instant pause, Instant resume) {
-    boolean contains(Instant t, int seconds) {
-      return !t.isBefore(start)
-          && !t.plusSeconds(seconds).isAfter(end)
-          && (pause == null || !t.plusSeconds(seconds).isAfter(pause) || !t.isBefore(resume));
-    }
-  }
-
-  static List<Instant> missing(
-      Map<Instant, Candle> bars, Frame frame, Instant from, Instant end, List<Session> sessions) {
-    var gaps = new ArrayList<Instant>();
-    for (var t = from; t.isBefore(end); t = t.plusSeconds(frame.seconds())) {
-      if (bars.containsKey(t)) continue;
-      for (var s : sessions)
-        if (s.contains(t, frame.seconds())) {
-          gaps.add(t);
-          break;
-        }
-    }
-    return gaps;
-  }
-
-  private List<Session> schedule(Instant from, Instant end) {
-    var result = new ArrayList<Session>();
-    for (Instant left = from; left.isBefore(end); ) {
-      var right = left.plus(Duration.ofDays(7));
-      if (right.isAfter(end)) right = end;
-      var response =
-          client.stock(
-              "InstrumentsService/TradingSchedules",
-              Map.of("exchange", "MOEX", "from", left.toString(), "to", right.toString()));
-      var exchange = response.required("exchanges").valueStream()
-          .filter(e -> "MOEX".equals(e.path("exchange").asText()))
-          .findFirst().orElseThrow();
-      for (var day : exchange.required("days")) {
-        // Protobuf JSON may omit the default false on non-trading days.
-        if (!day.has("isTradingDay") && day.has("date") && !day.hasNonNull("startTime")) continue;
-        if (!day.required("isTradingDay").isBoolean()) throw new IllegalStateException();
-        if (!day.get("isTradingDay").booleanValue()) continue;
-        var pause = time(day, "clearingStartTime");
-        var resume = time(day, "clearingEndTime");
-        if ((pause == null) != (resume == null)) throw new IllegalStateException();
-        var startTime = Instant.parse(day.required("startTime").asText());
-        var endTime = Instant.parse(day.required("endTime").asText());
-        var auctionEnd = time(day, "openingAuctionEndTime");
-        var auctionStart = time(day, "closingAuctionStartTime");
-        if (auctionEnd != null && auctionEnd.isAfter(startTime)) startTime = auctionEnd;
-        if (auctionStart != null && auctionStart.isAfter(startTime) && auctionStart.isBefore(endTime))
-          endTime = auctionStart;
-        if (!startTime.isBefore(endTime)) throw new IllegalStateException();
-        result.add(new Session(startTime, endTime, pause, resume));
-        for (String prefix : List.of("premarket", "evening")) {
-          var start = time(day, prefix + "StartTime");
-          var finish = time(day, prefix + "EndTime");
-          if (start != null && finish != null) result.add(new Session(start, finish, null, null));
+  static Map<Instant, Instant> gaps(Collection<Instant> times, Frame frame) {
+    var gaps = new LinkedHashMap<Instant, Instant>();
+    var zone = ZoneId.of("Europe/Moscow");
+    Instant previous = null;
+    for (var at : times) {
+      if (previous != null) {
+        var expected = previous.plusSeconds(frame.seconds());
+        if (at.isAfter(expected)) {
+          var before = expected.atZone(zone);
+          var after = at.atZone(zone);
+          boolean clearing = before.getHour() == 18 && before.getMinute() >= 40
+              && after.getHour() == 19 && after.getMinute() == 0;
+          if (previous.atZone(zone).toLocalDate().equals(after.toLocalDate()) && !clearing)
+            gaps.put(expected, at);
         }
       }
-      left = right;
+      previous = at;
     }
-    if (result.isEmpty()) throw new IllegalStateException();
-    return result;
-  }
-
-  private static Instant time(JsonNode n, String key) {
-    return n.hasNonNull(key) ? Instant.parse(n.get(key).asText()) : null;
+    return gaps;
   }
 
   private void fetch(Frame frame, Instant from, Instant end, Map<Instant, Candle> bars) {

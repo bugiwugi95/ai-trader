@@ -30,9 +30,14 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
       java.math.BigDecimal drawdown,
       String dataset,
       List<Integer> hours,
-      boolean approved,
       Instant first,
-      Instant last) {}
+      Instant last) {
+    public boolean confirms(Evidence other) {
+      return spec.equals(other.spec) && frame == other.frame && !dataset.equals(other.dataset)
+          && (!last.plusSeconds(frame.seconds()).isAfter(other.first)
+              || !other.last.plusSeconds(frame.seconds()).isAfter(first));
+    }
+  }
 
   public String json(Object value) {
     return JsonWriter.write(mapper, value);
@@ -110,7 +115,7 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
         select b.id,b.parameters->'spec',d.timeframe,b.metrics->>'profit',b.metrics->>'trades',
           b.metrics->>'drawdownPct',b.dataset,
           array(select key::int from jsonb_each(b.windows) where (value->>'profit')::numeric>0),
-          v.admission='APPROVED',d.bars->0->>'start',d.bars->-1->>'start'
+          d.bars->0->>'start',d.bars->-1->>'start'
         from backtest_results b join research_hypotheses h on h.id=b.hypothesis_id
         join research_datasets d on d.digest=b.dataset
         join strategy_versions v using(strategy_id,version)
@@ -136,9 +141,8 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
                 rs.getBigDecimal(6),
                 rs.getString(7),
                 List.of((Integer[]) rs.getArray(8).getArray()),
-                rs.getBoolean(9),
-                Instant.parse(rs.getString(10)),
-                Instant.parse(rs.getString(11))),
+                Instant.parse(rs.getString(9)),
+                Instant.parse(rs.getString(10))),
         first,
         first,
         second);
@@ -204,7 +208,10 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
   }
 
   public boolean hasWindow(int hour) {
-    return evidence().stream().anyMatch(e -> e.approved() && e.hours().contains(hour));
+    var rows = evidence().stream()
+        .filter(e -> e.hours().contains(hour) && e.profit().signum() > 0 && e.trades() > 0)
+        .toList();
+    return rows.stream().anyMatch(a -> rows.stream().anyMatch(a::confirms));
   }
 
   public record LastResult(AgentRole role, Instant at, boolean current, String trust,

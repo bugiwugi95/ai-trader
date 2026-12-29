@@ -73,7 +73,7 @@ public record ShadowBook(
             e -> {
               var d = StrategyRegistry.definition(e.spec().id(), e.spec().version());
               return d.regimes().contains(regime)
-                  && (!paperMode || e.approved() && !e.hours().isEmpty())
+                  && (!paperMode || !e.hours().isEmpty())
                   && d.frames().contains(e.frame())
                   && s.market().frames().containsKey(e.frame())
                   && e.profit().signum() > 0
@@ -89,12 +89,6 @@ public record ShadowBook(
         && (!paperMode || test.hours().contains(p.hourMsk()));
   }
 
-  private static boolean independent(Evidence a, Evidence b) {
-    return !a.dataset().equals(b.dataset())
-        && (!a.last().plusSeconds(a.frame().seconds()).isAfter(b.first())
-            || !b.last().plusSeconds(b.frame().seconds()).isAfter(a.first()));
-  }
-
   private boolean admitted(Snapshot s, TradingPlan plan) {
     var tests = candidates(s, plan).stream().filter(e -> matches(e, plan.proposal())).toList();
     return tests.stream()
@@ -104,7 +98,7 @@ public record ShadowBook(
                     && (!paperMode
                         || tests.stream()
                             .anyMatch(
-                                b -> b.result() == plan.confirmationId() && independent(a, b))));
+                                b -> b.result() == plan.confirmationId() && a.confirms(b))));
   }
 
   private boolean allowed(Snapshot s, TradingPlan plan) {
@@ -121,16 +115,22 @@ public record ShadowBook(
     var current = portfolios.load(portfolio());
     if (current.cash().compareTo(s.portfolio().cash()) != 0
         || current.qty().compareTo(s.portfolio().qty()) != 0) return false;
-    if (p.action() == TradeAction.HOLD) return true;
-    if (p.action() == TradeAction.CLOSE)
-      return current.positionPlan() != null
-          && Objects.equals(current.positionPlan(), s.portfolio().positionPlan())
-          && plans.opening(current.positionPlan()).proposal().spec().equals(p.spec());
-    return current.qty().signum() == 0 && risk.limit(s.portfolio()).isEmpty() && admitted(s, plan);
+    if (p.action() == TradeAction.HOLD) return false;
+    if (p.action() == TradeAction.CLOSE) {
+      if (current.positionPlan() == null
+          || !current.positionPlan().equals(s.portfolio().positionPlan())) return false;
+      var open = plans.opening(current.positionPlan()).proposal();
+      return open.spec().equals(p.spec()) && open.frame() == p.frame();
+    }
+    return current.qty().signum() == 0 && risk.limit(s.portfolio()).isEmpty()
+        && (!paperMode || p.hourMsk() == s.captured().atZone(MSK).getHour()) && admitted(s, plan);
   }
 
   public void propose(Snapshot s, Agents agents) throws Exception {
-    var eligible = candidates(s, null);
+    boolean flat = s.portfolio().qty().signum() == 0;
+    int hour = s.captured().atZone(MSK).getHour();
+    var eligible = flat ? candidates(s, null).stream()
+        .filter(e -> !paperMode || e.hours().contains(hour)).toList() : List.<Evidence>of();
     var tests = new ArrayList<Evidence>();
     for (var a : eligible) {
       if (tests.size() >= 6) break;
@@ -139,13 +139,7 @@ public record ShadowBook(
         continue;
       }
       if (tests.contains(a)) continue;
-      eligible.stream()
-          .filter(
-              b ->
-                  a.spec().equals(b.spec())
-                      && a.frame() == b.frame()
-                      && independent(a, b)
-                      && !Collections.disjoint(a.hours(), b.hours()))
+      eligible.stream().filter(a::confirms)
           .findFirst()
           .ifPresent(
               b -> {
@@ -154,7 +148,7 @@ public record ShadowBook(
               });
     }
     // No admissible entry and no position to close. Protection runs independently.
-    if (tests.isEmpty() && s.portfolio().qty().signum() == 0) return;
+    if (tests.isEmpty() && flat) return;
     var proposal =
         agents.plan(
             s,
@@ -166,7 +160,7 @@ public record ShadowBook(
                 "paper",
                 paperMode,
                 "hourMsk",
-                s.captured().atZone(MSK).getHour(),
+                hour,
                 "open",
                 s.portfolio().positionPlan() == null
                     ? List.of()
@@ -184,7 +178,7 @@ public record ShadowBook(
     long evidence = matches.isEmpty() ? 0 : matches.getFirst().result();
     long confirmation = 0;
     for (var a : matches) {
-      var other = matches.stream().filter(b -> independent(a, b)).findFirst();
+      var other = matches.stream().filter(a::confirms).findFirst();
       if (other.isPresent()) {
         evidence = a.result();
         confirmation = other.get().result();

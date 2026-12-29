@@ -88,12 +88,44 @@ public class ResearchRepository {
     return key;
   }
 
+  // Only a completed Pro walk-forward can validate its own held-out results.
+  // Never promote an entire strategy version or rewrite earlier review decisions.
+  private boolean validated(Experiment experiment, List<Result> results, String dataset) {
+    if (experiment.snapshot() == null || experiment.step() != 4
+        || !"TINVEST:SBER".equals(experiment.data().source())) return false;
+    int size = experiment.data().bars().size();
+    if (size < 160) return false;
+    var forward = results.stream().filter(r -> r.range().phase() != Phase.IN_SAMPLE).toList();
+    if (forward.size() != 2
+        || !forward.getFirst().range().equals(new Range(size * 3 / 5, size * 4 / 5, Phase.VALIDATION))
+        || !forward.getLast().range().equals(new Range(size * 4 / 5, size, Phase.OUT_OF_SAMPLE))
+        || !forward.getFirst().spec().equals(forward.getLast().spec())) return false;
+    for (var result : forward) {
+      var metrics = result.metrics();
+      if (metrics.trades() <= 0 || metrics.profit().signum() <= 0
+          || metrics.drawdownPct().doubleValue() >= settings.drawdown() * 100) return false;
+    }
+    return db.queryForObject(
+        """
+        select exists(select from agent_memory a join settings s using(generation)
+          where s.id=1 and s.running and s.shadow_enabled and s.multi_paper and not s.halted
+            and a.snapshot=? and a.role='RESEARCHER' and a.model=? and a.dataset=?
+            and a.trust='HYPOTHESIS' and a.expires>clock_timestamp() and a.result=?::jsonb
+            and (select count(*) from agent_experiments x where x.snapshot=a.snapshot
+                 and x.step between 1 and 3)=3)
+        """,
+        Boolean.class, experiment.snapshot(), TradingProperties.Model.PRO.id,
+        dataset, experiment.hypothesis());
+  }
+
   @Transactional
   public UUID save(Experiment experiment, List<Result> results) {
     var key = storeDataset(experiment.data());
+    boolean validated = validated(experiment, results, key);
     UUID id = UUID.randomUUID();
     db.update(
-        "insert into research_hypotheses(id,hypothesis) values(?,?)", id, experiment.hypothesis());
+        "insert into research_hypotheses(id,hypothesis,review_status) values(?,?,?)",
+        id, experiment.hypothesis(), validated ? "VALIDATED" : "UNREVIEWED");
     for (var result : results) {
       var spec = result.spec();
       var parameters =
@@ -110,8 +142,8 @@ public class ResearchRepository {
               settings);
       if (db.update(
               """
-          insert into backtest_results(hypothesis_id,dataset,strategy_id,version,parameters,metrics,windows,trades)
-          select ?,?,strategy_id,version,?::jsonb,?::jsonb,?::jsonb,?::jsonb from strategy_versions
+          insert into backtest_results(hypothesis_id,dataset,strategy_id,version,parameters,metrics,windows,trades,review_status)
+          select ?,?,strategy_id,version,?::jsonb,?::jsonb,?::jsonb,?::jsonb,? from strategy_versions
           where strategy_id=? and version=? and admission <> 'BLOCKED'
           """,
               id,
@@ -120,6 +152,7 @@ public class ResearchRepository {
               json(ResearchTools.analyzeTradePerformance(result)),
               json(ResearchTools.analyzeTradingWindows(result)),
               json(result.trades()),
+              validated && result.range().phase() != Phase.IN_SAMPLE ? "VALIDATED" : "UNREVIEWED",
               spec.id().name(),
               spec.version())
           != 1) throw new IllegalStateException("Нет разрешения на исследование");

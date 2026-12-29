@@ -28,33 +28,21 @@ class SberHistoryTest {
       for (String column : List.of("open", "high", "low", "close"))
         bar.putObject(column).put("units", "300");
     }
-    var schedule = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
-    schedule
-        .putArray("exchanges")
-        .addObject()
-        .put("exchange", "MOEX")
-        .putArray("days")
-        .addObject()
-        .put("isTradingDay", true)
-        .put("startTime", Instant.EPOCH.toString())
-        .put("endTime", Instant.ofEpochSecond(180 * 60L).toString());
-    ((com.fasterxml.jackson.databind.node.ArrayNode) schedule.at("/exchanges/0/days"))
-        .addObject().put("date", "1969-12-31T00:00:00Z");
-    var day = (com.fasterxml.jackson.databind.node.ObjectNode) schedule.at("/exchanges/0/days/0");
-    day.put("premarketStartTime", Instant.EPOCH.toString())
-        .put("premarketEndTime", Instant.ofEpochSecond(3600).toString())
-        .put("startTime", Instant.ofEpochSecond(3600).toString())
-        .put("closingAuctionStartTime", Instant.ofEpochSecond(180 * 60L).toString())
-        .put("endTime", Instant.ofEpochSecond(181 * 60L).toString());
-    when(api.stock(eq("InstrumentsService/TradingSchedules"), any())).thenReturn(schedule);
-    when(api.stock(eq("MarketDataService/GetCandles"), any())).thenReturn(response);
+    when(api.stock(eq("MarketDataService/GetCandles"), any())).thenAnswer(call -> {
+      Map<String, String> request = call.getArgument(1);
+      if (Instant.parse(request.get("from")).isAfter(Instant.EPOCH)
+          || !Instant.parse(request.get("to")).isAfter(Instant.EPOCH))
+        return new com.fasterxml.jackson.databind.ObjectMapper().readTree("{\"candles\":[]}");
+      return response;
+    });
     var history = new SberHistory(api, "");
     var end = Instant.ofEpochSecond(181 * 60L);
     var data = history.load(end, SberMarket.Frame.M1);
     assertEquals(180, data.bars().size());
     assertEquals("TINVEST:SBER", data.source());
-    candles.remove(0);
-    assertThrows(java.io.IOException.class, () -> history.load(end, SberMarket.Frame.M1));
+    candles.remove(42);
+    assertEquals("HISTORY_GAP", assertThrows(java.io.IOException.class,
+        () -> history.load(end, SberMarket.Frame.M1)).getMessage());
   }
 
   @org.junit.jupiter.params.ParameterizedTest
@@ -64,11 +52,6 @@ class SberHistoryTest {
     var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
     var end = Instant.parse("2026-03-16T12:00:00Z");
     var start = end.minusSeconds(160L * frame.seconds());
-    var schedule = mapper.createObjectNode();
-    schedule.putArray("exchanges").addObject().put("exchange", "MOEX")
-        .putArray("days").addObject().put("isTradingDay", true)
-        .put("startTime", start.toString()).put("endTime", end.toString());
-    when(api.stock(eq("InstrumentsService/TradingSchedules"), any())).thenReturn(schedule);
     when(api.stock(eq("MarketDataService/GetCandles"), any())).thenAnswer(call -> {
       Map<String, Object> request = call.getArgument(1);
       assertEquals(TInvestClient.FIGI, request.get("instrumentId"));
@@ -80,6 +63,7 @@ class SberHistoryTest {
       var response = mapper.createObjectNode();
       var candles = response.putArray("candles");
       for (var t = start; t.isBefore(end); t = t.plusSeconds(frame.seconds())) {
+        if (t.isBefore(from) || !t.isBefore(to)) continue;
         var bar = candles.addObject().put("isComplete", true).put("time", t.toString())
             .put("volume", "10");
         for (String column : List.of("open", "high", "low", "close"))
@@ -91,9 +75,7 @@ class SberHistoryTest {
     var data = new SberHistory(api, "").load(end.plusSeconds(5), frame);
     assertEquals(160, data.bars().size());
     assertEquals(end.minusSeconds(frame.seconds()), data.bars().getLast().start());
-    when(api.stock(eq("InstrumentsService/TradingSchedules"), any()))
-        .thenThrow(new IllegalStateException("HTTP 503"));
-    assertEquals(data, new SberHistory(api, "").load(end, frame));
+    verify(api, never()).stock(eq("InstrumentsService/TradingSchedules"), any());
     doReturn(mapper.readTree("{\"candles\":[]}")).when(api).stock(eq("MarketDataService/GetCandles"), any());
     assertThrows(java.io.IOException.class, () -> new SberHistory(api, "").load(end, frame));
   }
@@ -101,14 +83,40 @@ class SberHistoryTest {
   @Test
   void ignoresClosedSessionsButFindsHolesWithinTradingHours() {
     var t = Instant.EPOCH;
-    var sessions =
-        List.of(
-            new SberHistory.Session(t, t.plusSeconds(300), t.plusSeconds(60), t.plusSeconds(180)),
-            new SberHistory.Session(t.plusSeconds(86400), t.plusSeconds(86520), null, null));
-    assertEquals(
-        List.of(
-            t, t.plusSeconds(180), t.plusSeconds(240), t.plusSeconds(86400), t.plusSeconds(86460)),
-        SberHistory.missing(Map.of(), SberMarket.Frame.M1, t, t.plusSeconds(86520), sessions));
+    assertEquals(Map.of(t.plusSeconds(60), t.plusSeconds(120)),
+        SberHistory.gaps(List.of(t, t.plusSeconds(120), t.plusSeconds(86400)), SberMarket.Frame.M1));
+  }
+
+  @Test
+  void hourlyHistorySpansNightsAndWeekendsWithoutCalendar() throws Exception {
+    var api = mock(TInvestClient.class);
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    var end = Instant.parse("2026-03-16T12:00:00Z");
+    when(api.stock(eq("MarketDataService/GetCandles"), any())).thenAnswer(call -> {
+      Map<String, String> request = call.getArgument(1);
+      var from = Instant.parse(request.get("from"));
+      var to = Instant.parse(request.get("to"));
+      var result = mapper.createObjectNode();
+      var candles = result.putArray("candles");
+      for (var t = from; t.isBefore(to); t = t.plusSeconds(3600)) {
+        var utc = t.atZone(ZoneOffset.UTC);
+        if (utc.getDayOfWeek().getValue() > 5 || utc.getHour() < 7 || utc.getHour() >= 21) continue;
+        var bar = candles.addObject().put("isComplete", true).put("time", t.toString())
+            .put("volume", "10");
+        for (var name : List.of("open", "high", "low", "close"))
+          bar.putObject(name).put("units", "300");
+      }
+      return result;
+    });
+    var history = new SberHistory(api, "");
+    var data = history.load(end, SberMarket.Frame.H1);
+    var older = history.researchWindow(end.minus(Duration.ofHours(4)), SberMarket.Frame.H1);
+    var newer = history.researchWindow(end, SberMarket.Frame.H1);
+    assertTrue(older.bars().size() >= 160 && newer.bars().size() >= 160);
+    assertTrue(older.bars().getLast().start().isBefore(newer.bars().getFirst().start()));
+    assertTrue(data.bars().size() > 160);
+    assertEquals(end.minusSeconds(3600), data.bars().getLast().start());
+    verify(api, never()).stock(eq("InstrumentsService/TradingSchedules"), any());
   }
 
   @Test

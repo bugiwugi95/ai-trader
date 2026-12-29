@@ -11,6 +11,19 @@ import org.springframework.mock.env.MockEnvironment;
 
 class RenderHealthTest {
   @Test
+  void renderEnablesLocalExecutionAndKeepsExternalTradingOff() throws Exception {
+    var env = new MockEnvironment();
+    env.getPropertySources().addLast(new ResourcePropertySource("classpath:application-render.properties"));
+    env.getPropertySources().addLast(new ResourcePropertySource("classpath:application.properties"));
+    var options = Binder.get(env).bind("agent", TradingProperties.class).get();
+    assertFalse(options.demo());
+    assertTrue(env.getProperty("agent.multi-paper", Boolean.class));
+    for (var mode : options.modes()) assertFalse(options.external(TradingProperties.Market.STOCK, mode));
+    assertNotEquals(options.id(TradingProperties.Market.STOCK, TradingProperties.Mode.ALGO),
+        options.id(TradingProperties.Market.STOCK, TradingProperties.Mode.MULTI_AGENT));
+  }
+
+  @Test
   void exposesOnlyEmptyReadOnlyHealth() throws Exception {
     var env = new MockEnvironment();
     env.getPropertySources()
