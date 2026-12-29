@@ -38,15 +38,16 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
   void begin(Snapshot s, AgentRole role, Model model, Object skills, Instant until) {
     db.update("""
         insert into agent_memory(snapshot,role,model,prompt_version,skills,facts,generation,expires)
-        values(?,?,?,2,?::jsonb,?::jsonb,?,?)
+        values(?,?,?,3,?::jsonb,?::jsonb,?,?)
         """, s.id(), role.name(), model.id, json(skills), json(s), s.generation(), Timestamp.from(until));
   }
 
   void finish(Snapshot s, AgentRole role, Object value, String error) {
     String trust = error != null ? "REJECTED" : role == AgentRole.RESEARCHER ? "HYPOTHESIS" : "INTERPRETATION";
     if (db.update("""
+        with owner as (select id from settings where id=1 for share)
         update agent_memory set trust=?,result=?::jsonb,reason=?,available=clock_timestamp()
-        where snapshot=? and role=? and trust='PENDING'
+        from owner where snapshot=? and role=? and trust='PENDING'
         """, trust, json(value), error, s.id(), role.name()) != 1) throw new IllegalStateException();
   }
 
@@ -60,7 +61,9 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
         """, (rs,i) -> read(rs.getString(1), Agents.Observation.class)).stream().findFirst();
   }
 
-  List<Evidence> evidence() {
+  List<Evidence> evidence() { return evidence(null,null); }
+
+  List<Evidence> evidence(Long first, Long second) {
     return db.query("""
         select b.id,b.parameters->'spec',d.timeframe,b.metrics->>'profit',b.metrics->>'trades',
           b.metrics->>'drawdownPct',b.dataset,
@@ -71,18 +74,24 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
         join strategy_versions v using(strategy_id,version)
         join agent_experiments x on x.hypothesis=h.id
         join agent_memory a on a.snapshot=x.snapshot and a.role=x.role
-        where a.trust='HYPOTHESIS' and a.available<=statement_timestamp() and a.expires>statement_timestamp()
+        where (?::bigint is null or b.id in (?,?)) and x.step=4 and a.dataset=b.dataset and a.prompt_version=3 and b.parameters->>'engine'='2'
+          and not exists(select from settings s cross join unnest(array['rsi','fast','slow','signal','lower','upper',
+              'position','dailyLoss','drawdown','stopLoss','takeProfit','fee','slippage']) as k
+            where s.id=1 and b.parameters->'settings'->k is distinct from s.config->k)
+          and a.trust='HYPOTHESIS' and a.available<=statement_timestamp() and a.expires>statement_timestamp()
           and b.review_status='VALIDATED' and h.review_status='VALIDATED'
           and b.parameters#>>'{range,phase}'='OUT_OF_SAMPLE'
           and d.source='TINVEST:SBER' and d.symbol='SBER' and v.admission<>'BLOCKED'
-        order by b.id desc limit 6
+        order by b.id desc
         """, (rs,i) -> new Evidence(rs.getLong(1), read(rs.getString(2), Spec.class),
             Frame.valueOf(rs.getString(3)), rs.getBigDecimal(4), rs.getInt(5), rs.getBigDecimal(6),
             rs.getString(7),List.of((Integer[])rs.getArray(8).getArray()),rs.getBoolean(9),
-            Instant.parse(rs.getString(10)),Instant.parse(rs.getString(11))));
+            Instant.parse(rs.getString(10)),Instant.parse(rs.getString(11))),first,first,second);
   }
 
-  public List<Map<String,Object>> previousTests() {
+  public List<Map<String,Object>> previousTests() { return previousTests(Instant.now()); }
+
+  List<Map<String,Object>> previousTests(Instant before) {
     return db.queryForList("""
         select b.strategy_id, b.parameters#>>'{spec,value}' as parameter, b.review_status,
           b.metrics->>'profit' as profit,b.metrics->>'trades' as trades,
@@ -92,12 +101,13 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
         join research_datasets d on d.digest=b.dataset
         join agent_memory a on a.snapshot=x.snapshot and a.role=x.role
         where a.trust='HYPOTHESIS' and a.expires>statement_timestamp()
-          and a.available<=statement_timestamp()
+          and a.available<=statement_timestamp() and a.available<?
+          and (d.bars->-1->>'start')::timestamptz<?
         order by b.id desc limit 3
-        """);
+        """,Timestamp.from(before),Timestamp.from(before));
   }
 
-  List<Map<String,Object>> performance() {
+  List<Map<String,Object>> performance(Instant before) {
     return db.queryForList("""
         select strategy,state,reason,net,extract(hour from at_time at time zone 'Europe/Moscow') as hour_msk
         from (
@@ -106,8 +116,8 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
           union all
           select strategy_version,'PAPER',exit_reason,round(realized,2),at_time from orders where realized is not null
         ) recent where at_time between statement_timestamp()-interval '30 days'
-          and statement_timestamp() order by at_time desc limit 6
-        """);
+          and least(statement_timestamp(),?) order by at_time desc limit 6
+        """,Timestamp.from(before));
   }
 
   void compact() {

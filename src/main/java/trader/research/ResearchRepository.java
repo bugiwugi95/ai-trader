@@ -77,7 +77,7 @@ public class ResearchRepository {
     for (var result : results) {
       var spec = result.spec();
       var parameters = Map.of("spec", spec, "capital", experiment.capital(), "range", result.range(),
-          "engine", 1, "settings", settings);
+          "engine", 2, "settings", settings);
       if (db.update("""
           insert into backtest_results(hypothesis_id,dataset,strategy_id,version,parameters,metrics,windows,trades)
           select ?,?,strategy_id,version,?::jsonb,?::jsonb,?::jsonb,?::jsonb from strategy_versions

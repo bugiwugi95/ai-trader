@@ -46,7 +46,7 @@ record ReportService(
                 queries.lastContact(),
                 properties.demo(),
                 scheduler.failure(),
-                queries.pending());
+                queries.pending()) + (managed() ? "\nЗащита Paper остаётся включённой при наличии свежих котировок." : "");
         case "/portfolio", "/report" -> portfolioReports.portfolios(command.equals("/report"));
         case "/trades" -> portfolioReports.trades();
         case "/analysis" ->
@@ -91,12 +91,19 @@ record ReportService(
     }
   }
 
+  private boolean managed() {
+    return !properties.demo() && properties.markets().contains(Market.STOCK)
+        && portfolios.managedPosition(properties.id(Market.STOCK,Mode.MULTI_AGENT));
+  }
+
   private String agents() {
     boolean configured = properties.modes().contains(Mode.MULTI_AGENT) && properties.markets().contains(Market.STOCK);
     var mode = multiPaper ? "Paper" : "Shadow";
     var result = "MULTI_AGENT · "+mode+" "+(!properties.demo() && configured && portfolios.running()
         ? "включён" : "выключен")+"\n"+memory.status();
-    if (configured) {
+    boolean protectedPosition = managed();
+    if (protectedPosition) result += "\nОткрытая позиция Paper под защитой Java при свежих котировках";
+    if (configured || protectedPosition) {
       var p = portfolios.load(properties.id(Market.STOCK,Mode.MULTI_AGENT));
       if (multiPaper && p.qty().signum()==0 && !memory.hasWindow(
           java.time.ZonedDateTime.now(java.time.ZoneId.of("Europe/Moscow")).getHour()))

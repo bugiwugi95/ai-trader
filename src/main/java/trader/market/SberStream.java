@@ -117,8 +117,7 @@ final class SberStream {
             }
             if (message.has("lastPrice")) {
               var quote = TInvestMarketDataClient.parse(message.get("lastPrice"));
-              book.price(quote, activity);
-              lastPrice = quote.at();
+              if (book.price(quote, activity)) lastPrice = quote.at();
             }
           }
         }

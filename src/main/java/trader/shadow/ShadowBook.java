@@ -48,9 +48,9 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
         settings.takeProfit(),settings.fee(),settings.slippage());
   }
 
-  List<Evidence> candidates(Snapshot s) {
+  private List<Evidence> candidates(Snapshot s, TradingPlan plan) {
     var regime = memory.observation().map(Agents.Observation::regime).orElse(Regime.UNKNOWN);
-    var evidence = memory.evidence();
+    var evidence = plan==null ? memory.evidence() : memory.evidence(plan.evidenceId(),plan.confirmationId());
     return evidence.stream().filter(e -> {
       var d = StrategyRegistry.definition(e.spec().id(),e.spec().version());
       return d.regimes().contains(regime) && (!paperMode || e.approved() && !e.hours().isEmpty())
@@ -66,11 +66,12 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
   }
 
   private static boolean independent(Evidence a,Evidence b) {
-    return !a.dataset().equals(b.dataset()) && (a.last().isBefore(b.first()) || b.last().isBefore(a.first()));
+    return !a.dataset().equals(b.dataset()) && (!a.last().plusSeconds(a.frame().seconds()).isAfter(b.first())
+        || !b.last().plusSeconds(b.frame().seconds()).isAfter(a.first()));
   }
 
   private boolean admitted(Snapshot s, TradingPlan plan) {
-    var tests = candidates(s).stream().filter(e -> matches(e,plan.proposal())).toList();
+    var tests = candidates(s,plan).stream().filter(e -> matches(e,plan.proposal())).toList();
     return tests.stream().anyMatch(a -> a.result()==plan.evidenceId() && (!paperMode
         || tests.stream().anyMatch(b -> b.result()==plan.confirmationId() && independent(a,b))));
   }
@@ -97,7 +98,16 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
   }
 
   void propose(Snapshot s, Agents agents) throws Exception {
-    var tests = candidates(s);
+    var eligible = candidates(s,null);
+    var tests = new ArrayList<Evidence>();
+    for (var a : eligible) {
+      if (tests.size()>=6) break;
+      if (!paperMode) { tests.add(a); continue; }
+      if (tests.contains(a)) continue;
+      eligible.stream().filter(b -> a.spec().equals(b.spec()) && a.frame()==b.frame()
+          && independent(a,b) && !Collections.disjoint(a.hours(),b.hours()))
+          .findFirst().ifPresent(b -> { tests.add(a); tests.add(b); });
+    }
     var proposal = agents.plan(s,Map.of("candidates",tests,"fallback","NO_TRADE",
         "paper",paperMode,"hourMsk",s.captured().atZone(MSK).getHour(),
         "open",s.portfolio().positionPlan()==null ? List.of() : List.of(opening(s.portfolio()).proposal()),
@@ -107,8 +117,15 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
     long version = memory.db().queryForObject("select nextval('shadow_version')",Long.class);
     var matches = tests.stream().filter(e -> matches(e,proposal)).toList();
     long evidence = matches.isEmpty() ? 0 : matches.getFirst().result();
-    long confirmation = matches.stream().filter(b -> independent(matches.getFirst(),b))
-        .mapToLong(Evidence::result).findFirst().orElse(0);
+    long confirmation = 0;
+    for (var a : matches) {
+      var other = matches.stream().filter(b -> independent(a,b)).findFirst();
+      if (other.isPresent()) {
+        evidence = a.result();
+        confirmation = other.get().result();
+        break;
+      }
+    }
     var plan = new TradingPlan(UUID.randomUUID(),version,s.id(),"SBER",proposal,evidence,confirmation,d.entry(),d.exit(),
         d.cancel(),s.captured().plusSeconds(proposal.seconds()),limits(),1,paperMode);
     if (memory.db().update("""
@@ -124,6 +141,8 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
       }
       if (!advance(plan,DRAFT,REVIEW,null)) return;
       var fresh = snapshot("REVIEW");
+      if (!Objects.equals(fresh.market().starts().get(proposal.frame()),s.market().starts().get(proposal.frame()))
+          || !allowed(s,plan)) { end(plan,INVALIDATED,"SNAPSHOT_CHANGED"); return; }
       if (fresh.generation()!=s.generation()) { end(plan,INVALIDATED,"GENERATION"); return; }
       var review = agents.review(fresh,plan,tests);
       if (review.verdict()!=Verdict.APPROVE) {
@@ -131,7 +150,7 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
         return;
       }
       if (!advance(plan,REVIEW,APPROVED,review)) return;
-      if (market.invalidatedAfter(s.captured()) || !validReview(fresh,plan)) end(plan,INVALIDATED,"STALE");
+      if (!allowed(s,plan) || !validReview(fresh,plan)) end(plan,INVALIDATED,"STALE");
       else if (advance(plan,APPROVED,ACTIVE,null) && proposal.action()==TradeAction.HOLD)
         end(plan,CANCELLED,"NO_TRADE");
     } catch (Exception e) {
@@ -201,7 +220,8 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
     var mark = account.mark();
     var day = now.atZone(MSK).toLocalDate();
     for (var event : account.shorted() ? List.of(range.high(),range.low()) : List.of(range.low(),range.high())) {
-      if (!event.at().isAfter(opened) || !now.isBefore(event.at().plusSeconds(60)) || event.at().isAfter(now)) continue;
+      if (!event.at().isAfter(opened)) continue;
+      if (event.at().isAfter(now)) throw new IllegalStateException("Ожидание цены");
       account.update(event.price(),day);
       reason = risk.limit(account);
       account.update(mark.doubleValue(),day);
@@ -214,13 +234,15 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
 
   // This path needs only a fresh quote, including during indicator warm-up and AI outages.
   boolean protect(Instant now, Extremes range) {
-    if (!paperMode) return false;
+    if (!portfolios.managedPosition(portfolio())) return false;
     var account = portfolios.load(portfolio());
     if (account.positionPlan()==null) return false;
     var quote = market.current(now);
-    if (quote.at().toEpochMilli()<=account.openedMillis() || quote.at().isAfter(now)) return false;
+    if (quote.at().toEpochMilli()<=account.openedMillis() || quote.at().isAfter(now))
+      throw new IllegalStateException("Нет новой цены для защиты");
     var plan = opening(account);
     var previous = account.mark();
+    var opening = account.opening();
     var peak = account.peak();
     account.update(quote.price(),now.atZone(MSK).toLocalDate());
     String reason = protection(account,range,Instant.ofEpochMilli(account.openedMillis()),now);
@@ -233,12 +255,14 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
       }
     }
     if (reason.isEmpty()) {
-      if (previous.compareTo(account.mark())!=0 || peak.compareTo(account.peak())!=0)
+      if (opening.compareTo(account.opening())!=0 || previous.compareTo(account.mark())!=0 || peak.compareTo(account.peak())!=0)
         portfolios.markPaper(portfolio(),account);
       return false;
     }
     var fill = paper.execute(spec.closing(),account.qty().doubleValue(),account.mark());
-    return portfolios.executePlan(portfolio(),account,plan,quote,fill,reason);
+    if (!portfolios.executePlan(portfolio(),account,plan,quote,fill,reason,null))
+      throw new IllegalStateException("Повторить защиту с актуальным портфелем");
+    return true;
   }
 
   void tick(Live live, Instant now) { tick(live,now,null); }
@@ -251,7 +275,7 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
       return;
     }
     var q = live.state()==TRIGGERED ? market.current(now) : market.view(now).quote();
-    if (q.at().isAfter(now)) return;
+    if (q.at().isAfter(now)) throw new IllegalStateException("Будущая цена");
     if (live.state()==ACTIVE && market.invalidatedAfter(live.original().captured())) {
       end(plan,INVALIDATED,"DATA_GAP");
       return;
@@ -270,7 +294,14 @@ record ShadowBook(AgentMemory memory, TradingProperties settings, PortfolioRepos
       double qty = closing ? account.qty().doubleValue() : risk.size(account,Market.STOCK,Side.BUY);
       if (qty<=0 || !closing && market.signal(p.frame(),p.spec(),now)!=side) return;
       if (paperMode) {
-        portfolios.executePlan(portfolio(),account,plan,q,paper.execute(side,qty,price),null);
+        portfolios.executePlan(portfolio(),account,plan,q,paper.execute(side,qty,price),null,() -> {
+          if (!allowed(live.original(),plan)) return false;
+          var check=Instant.now();
+          var view=market.view(check);
+          return q.equals(view.quote()) && !market.invalidatedAfter(live.original().captured())
+              && (closing || (p.hourMsk()==check.atZone(MSK).getHour()
+                  && market.signal(p.frame(),p.spec(),check)==side));
+        });
         return;
       }
       memory.db().update("""

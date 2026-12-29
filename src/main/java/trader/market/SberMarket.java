@@ -77,14 +77,15 @@ public final class SberMarket {
     return open && now.isBefore(statusAt.plusSeconds(35));
   }
 
-  synchronized void price(Quote q, Instant now) {
+  synchronized boolean price(Quote q, Instant now) {
     if (!trading(now) || q.at().isAfter(now.plusSeconds(5))
         || !now.isBefore(q.at().plusSeconds(60))
-        || q.at().isBefore(newest) || last != null && q.at().equals(newest)) return;
+        || q.at().isBefore(newest) || last != null && q.at().equals(newest)) return false;
     newest = q.at();
     last = q;
     stale = false;
     events.publishEvent(new Event(Type.PRICE_UPDATED, q.at(), null, q.price()));
+    return true;
   }
 
   public synchronized Quote current(Instant now) {

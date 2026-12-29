@@ -122,27 +122,24 @@ public final class Backtester {
         }
       }
       if (entryFill != null) {
-        // Adverse move first. A gap was handled at open. Fill at the first risk boundary.
-        var qty = p.qty();
-        BigDecimal stop = p.entry().multiply(ONE.subtract(valueOf(settings.stopLoss())));
-        BigDecimal floor = p.peak().multiply(ONE.subtract(valueOf(settings.drawdown())))
-            .max(p.opening().multiply(ONE.subtract(valueOf(settings.dailyLoss()))));
+        // Gaps fill at open. When both boundaries are touched the stop takes precedence.
         boolean shorted = p.shorted();
-        if (shorted) {
-          stop = p.entry().multiply(ONE.add(valueOf(settings.stopLoss())))
-              .min(p.mark().add(p.equity().subtract(floor).divide(qty,DECIMAL128)));
-        } else stop = stop.max(floor.subtract(p.cash()).divide(qty, DECIMAL128));
+        BigDecimal stop = stopPrice(shorted);
         BigDecimal target = p.entry().multiply(ONE.add(valueOf(shorted ? -settings.takeProfit() : settings.takeProfit())));
         double adverse = shorted ? bar.high : bar.low;
         double favorable = shorted ? bar.low : bar.high;
+        boolean hitTarget = shorted ? valueOf(favorable).compareTo(target)<=0 : valueOf(favorable).compareTo(target)>=0;
+        if (!hitTarget && (shorted ? valueOf(adverse).compareTo(stop)<0 : valueOf(adverse).compareTo(stop)>0)) {
+          // Neither fixed boundary hit. Use the higher drawdown path, peak before trough.
+          mark(favorable,day);
+          stop = stopPrice(shorted);
+        }
         if (shorted ? valueOf(adverse).compareTo(stop)>=0 : valueOf(adverse).compareTo(stop)<=0)
-          sell(bar, shorted ? Math.max(bar.open,stop.doubleValue()) : Math.min(bar.open,stop.doubleValue()), "STOP");
+          sell(bar,stop.doubleValue(),"STOP");
         else {
           mark(adverse, day);
-          if (shorted ? valueOf(favorable).compareTo(target)<=0 : valueOf(favorable).compareTo(target)>=0)
-            sell(bar,target.doubleValue(),"TARGET");
+          if (hitTarget) sell(bar,target.doubleValue(),"TARGET");
           else {
-            mark(favorable, day);
             mark(bar.close, day);
             String limit = risk.limit(p);
             if (!limit.isEmpty() || last) sell(bar, bar.close, last ? "END" : limit);
@@ -150,6 +147,18 @@ public final class Backtester {
         }
       }
       mark(bar.close, day);
+    }
+
+    private BigDecimal stopPrice(boolean shorted) {
+      var qty = p.qty();
+      BigDecimal stop = p.entry().multiply(ONE.subtract(valueOf(settings.stopLoss())));
+      BigDecimal floor = p.peak().multiply(ONE.subtract(valueOf(settings.drawdown())))
+          .max(p.opening().multiply(ONE.subtract(valueOf(settings.dailyLoss()))));
+      if (shorted) {
+        stop = p.entry().multiply(ONE.add(valueOf(settings.stopLoss())))
+            .min(p.mark().add(p.equity().subtract(floor).divide(qty,DECIMAL128)));
+      } else stop = stop.max(floor.subtract(p.cash()).divide(qty, DECIMAL128));
+      return stop;
     }
 
     void sell(Candle bar, double raw, String reason) {

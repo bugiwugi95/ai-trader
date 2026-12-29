@@ -34,6 +34,8 @@ class SberFeedTest {
     String price = """
         {"figi":"BBG004730N88","price":{"units":"300","nano":0},"time":"%s"}
         """.formatted(Instant.now());
+    callback.onText(ws,"{\"lastPrice\":" + price.replaceFirst("20[0-9]{2}-","2099-") + "}",true);
+    assertFalse(stream.fresh());
     callback.onText(ws, "{\"lastPrice\":", false);
     callback.onText(ws, price + "}", true);
     assertTrue(stream.fresh());
@@ -44,7 +46,8 @@ class SberFeedTest {
     assertThrows(IllegalStateException.class, () -> book.current(Instant.now()));
     var api = mock(TInvestClient.class);
     var repo = mock(PortfolioRepository.class);
-    when(repo.running()).thenReturn(true);
+    when(repo.running()).thenReturn(false);
+    when(repo.managedPosition(anyString())).thenReturn(true);
     when(repo.ownsEngine()).thenReturn(true);
     when(api.stock(eq("MarketDataService/GetTradingStatus"), any())).thenReturn(mapper.readTree("""
         {"figi":"BBG004730N88","tradingStatus":"SECURITY_TRADING_STATUS_NORMAL_TRADING"}

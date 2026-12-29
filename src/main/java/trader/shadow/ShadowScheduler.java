@@ -15,6 +15,7 @@ final class ShadowScheduler {
   private final ShadowBook book;
   private final SberHistory history;
   private final boolean enabled;
+  private final boolean stock;
   private final AtomicReference<String> event = new AtomicReference<>("START");
   private final AtomicReference<ShadowBook.Extremes> extremes = new AtomicReference<>();
   private final AtomicBoolean revise = new AtomicBoolean();
@@ -29,13 +30,13 @@ final class ShadowScheduler {
     this.book = book;
     this.history = history;
     var settings = book.settings();
-    enabled = !settings.demo() && settings.modes().contains(Mode.MULTI_AGENT)
-        && settings.markets().contains(Market.STOCK);
+    stock = !settings.demo() && settings.markets().contains(Market.STOCK);
+    enabled = stock && settings.modes().contains(Mode.MULTI_AGENT);
   }
 
   @EventListener
   void accept(SberMarket.Event e) {
-    if (!enabled) return;
+    if (!stock) return;
     switch (e.type()) {
       case PRICE_UPDATED -> extremes.updateAndGet(r -> r==null ? new ShadowBook.Extremes(e,e) : r.add(e));
       case REGIME_CHANGED, VOLUME_SPIKE, VOLATILITY_CHANGED, MARKET_STATUS_CHANGED,
@@ -66,31 +67,42 @@ final class ShadowScheduler {
 
   @Scheduled(fixedDelay=1000)
   void poll() {
-    if (!enabled || !book.portfolios().ownsEngine()) return;
-    boolean running = book.portfolios().running();
-    if (!running && generation==-1) return;
-    if (!running || generation!=book.memory().generation()) {
+    if (!stock || !book.portfolios().ownsEngine()) return;
+    var now = Instant.now();
+    boolean running = enabled && book.portfolios().running();
+    if (!running && generation!=-1 || running && generation!=book.memory().generation()) {
       book.recover();
       generation = running ? book.memory().generation() : -1;
-      if (!running) return;
     }
-    var now = Instant.now();
+    // Separate ticks arriving during I/O. Restore the batch on any failed protection attempt.
     var range = extremes.getAndSet(null);
+    boolean processed = false;
+    boolean change;
+    java.util.Optional<ShadowBook.Live> live;
     try {
       if (book.protect(now,range)) revise.set(true);
-    } catch (IllegalStateException noFreshPrice) {
-      return;
-    }
-    var live = book.live();
-    boolean change = revise.getAndSet(false);
-    if (live.isPresent()) {
-      var row = live.get();
-      try {
-        if (change && row.state()!=State.TRIGGERED) book.end(row.plan(),State.INVALIDATED,"RECONSIDER");
-        else book.tick(row,now,range);
-      } catch (RuntimeException unavailable) {
-        if (row.state()!=State.TRIGGERED) book.end(row.plan(),State.INVALIDATED,"DATA_OR_RISK");
+      if (!running) {
+        processed = true;
+        return;
       }
+      live = book.live();
+      change = revise.getAndSet(false);
+      if (live.isPresent()) {
+        var row = live.get();
+        try {
+          if (change && row.state()!=State.TRIGGERED) book.end(row.plan(),State.INVALIDATED,"RECONSIDER");
+          else book.tick(row,now,range);
+        } catch (RuntimeException unavailable) {
+          if (row.state()==State.TRIGGERED) return;
+          book.end(row.plan(),State.INVALIDATED,"DATA_OR_RISK");
+        }
+      }
+      processed = true;
+    } catch (IllegalStateException unavailable) {
+      return;
+    } finally {
+      if (!processed && range!=null)
+        extremes.updateAndGet(next -> next==null ? range : next.add(range.low()).add(range.high()));
     }
     try {
       book.market().view(now);

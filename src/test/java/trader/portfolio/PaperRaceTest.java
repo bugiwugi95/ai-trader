@@ -51,13 +51,14 @@ class PaperRaceTest {
           BigDecimal.valueOf(299),BigDecimal.valueOf(301),180,12);
       var plan=new TradingPlan(key,1,snapshot,"SBER",proposal,1,2,"entry","exit","cancel",
           Instant.now().minusSeconds(1),new Limits(.15,.03,.1,.03,.06,.001,.001),1,true);
+      db.update("update settings set running=false,multi_paper=false,generation=generation+1");
       var barrier=new CyclicBarrier(2);
       Callable<Boolean> attempt=() -> {
         var current=repository.load(id);
         current.update(320,LocalDate.now());
         barrier.await(5,TimeUnit.SECONDS);
         return repository.executePlan(id,current,plan,new Quote(320,Instant.now()),
-            paper.execute(Side.BUY,40,current.mark()),"STOP");
+            paper.execute(Side.BUY,40,current.mark()),"STOP",null);
       };
       try (var pool=Executors.newFixedThreadPool(2)) {
         var a=pool.submit(attempt);

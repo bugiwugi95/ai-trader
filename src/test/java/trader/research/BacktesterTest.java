@@ -66,6 +66,28 @@ class BacktesterTest {
   }
 
   @Test
+  void intrabarPeakBeforeTroughWithoutTarget() {
+    var result=run(fixture(bar(35,302,310,297,305)));
+    double peak=100000 + (310 - 302.302)*40 - 302.302*40*.001;
+    assertEquals(100*40*(310-297)/peak,result.metrics().drawdownPct().doubleValue(),1e-6);
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void gapThroughStopUsesWorseOpenWithSlippage(boolean shorted) {
+    var bars=new ArrayList<>(fixture(bar(35,300,301,299,300)).bars());
+    if (shorted) bars.set(34,bar(34,300,300,299,299));
+    double gap=shorted ? 330 : 270;
+    bars.add(bar(36,gap,gap,gap,gap));
+    var result=engine.run(new Dataset("SYNTHETIC",Frame.M1,bars),new Spec(Id.BREAKOUT,shorted ? 2 : 1,10),
+        new Range(0,37,Phase.FULL),100000);
+    var trade=result.trades().getFirst();
+    assertEquals(gap*(shorted ? 1.001 : .999),trade.exit().doubleValue(),1e-8);
+    assertTrue(trade.net().signum()<0);
+    assertEquals(0,trade.net().compareTo(result.metrics().profit()));
+  }
+
+  @Test
   void sameSignalDespiteFutureCrashAndStopBeforeTarget() {
     var crash = fixture(bar(35, 302, 340, 250, 330));
     var trade = run(crash).trades().getFirst();

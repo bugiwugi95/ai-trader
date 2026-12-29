@@ -52,6 +52,15 @@ public class GigaChatClient implements AiProvider {
 
   @Override
   public synchronized int promptTokens(Model model, String prompt) {
+    try {
+      return count(model,prompt);
+    } catch (RuntimeException e) {
+      expires = 0;
+      throw new IllegalStateException("Нет оценки токенов");
+    }
+  }
+
+  private int count(Model model, String prompt) {
     if (System.currentTimeMillis()+60000>=expires) refresh();
     if (!available.contains(model.id)) throw new IllegalStateException();
     var count = httpClient.request("https://api.giga.chat/v1/tokens/count",

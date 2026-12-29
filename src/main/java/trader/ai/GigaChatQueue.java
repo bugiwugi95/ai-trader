@@ -26,7 +26,7 @@ public final class GigaChatQueue {
   private final Set<Key> keys = new HashSet<>();
   private Thread worker;
   private boolean closed;
-  private int tradingStreak;
+  private int tradingStreak, planningStreak;
 
   public GigaChatQueue(AiProvider provider, TradingProperties properties, DecisionRepository decisions) {
     this.provider = provider;
@@ -55,8 +55,6 @@ public final class GigaChatQueue {
       keys.add(key);
       var job = new Job(key,prompt,validUntil,result);
       if (key.purpose == Purpose.RESEARCH) research.addLast(job);
-      else if (key.mode == Mode.MULTI_AGENT && (key.model == Model.ULTRA || key.model == Model.MAX))
-        trading.addFirst(job);
       else trading.addLast(job);
       if (worker == null) worker = Thread.ofVirtual().name("gigachat").start(this::drain);
     }
@@ -69,12 +67,29 @@ public final class GigaChatQueue {
     jobs.removeIf(job -> job.result.isDone() && keys.remove(job.key));
   }
 
+  // FIFO within priority. After four planners give the oldest waiting trade a turn.
+  private Job nextTrade() {
+    if (planningStreak < 4) {
+      for (var it = trading.iterator(); it.hasNext();) {
+        var job = it.next();
+        var key = job.key;
+        if (key.mode == Mode.MULTI_AGENT && (key.model == Model.ULTRA || key.model == Model.MAX)) {
+          planningStreak++;
+          it.remove();
+          return job;
+        }
+      }
+    }
+    planningStreak = 0;
+    return trading.poll();
+  }
+
   private void drain() {
     while (true) {
       Job job;
       synchronized (this) {
         boolean serveResearch = !research.isEmpty() && (trading.isEmpty() || tradingStreak>=4);
-        job = serveResearch ? research.poll() : trading.poll();
+        job = serveResearch ? research.poll() : nextTrade();
         tradingStreak = serveResearch || job==null ? 0 : Math.min(4,tradingStreak+1);
         if (job == null) {
           worker = null;

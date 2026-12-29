@@ -82,6 +82,20 @@ class TradingDatabaseTest {
   @Autowired trader.config.TradingProperties options;
 
   @Test
+  void stoppedGenerationCannotSettleAfterResume() {
+    String id = options.id(Market.STOCK, Mode.ALGO);
+    var portfolio = portfolios.load(id);
+    portfolio.update(300, java.time.LocalDate.now());
+    var order = new PortfolioRepository.PendingOrder(java.util.UUID.randomUUID(), Side.BUY, 10);
+    assertTrue(portfolios.reserve(id,portfolio,order,true));
+    db.update("update settings set generation=generation+1,running=true");
+    orders.reconcile();
+    assertTrue(portfolios.pending(id).isEmpty());
+    assertEquals(0,portfolios.load(id).qty().signum());
+    assertEquals("CANCELLED",db.queryForObject("select status from orders where id=?",String.class,order.key()));
+  }
+
+  @Test
   void pendingPaperOrderIsRecoveredOnceFromPersistedState() {
     String id = options.id(Market.STOCK, Mode.ALGO);
     var portfolio = portfolios.load(id);
@@ -186,6 +200,18 @@ class TradingDatabaseTest {
   }
 
   @Test
+  void midnightDoesNotReleaseOutstandingReservations() {
+    var m=Model.PRO.id;
+    long id=decisions.start(null,m,Mode.SINGLE,Purpose.TRADING,2500,null);
+    db.update("update decisions set at_time=date_trunc('day',now(),'Europe/Moscow')-interval '1 second' where id=?",id);
+    var restarted=new DecisionRepository(db);
+    assertEquals(2500,restarted.used(m,Purpose.TRADING));
+    assertTrue(decisions.reserve(null,m,Mode.SINGLE,Purpose.TRADING,3000,3000,1500,null).isEmpty());
+    decisions.tokens(id,1234);
+    assertEquals(1234,restarted.used(m,Purpose.TRADING));
+  }
+
+  @Test
   void persistedUnknownCostAndIndependentResearchBudget() {
     String id = options.id(Market.STOCK, Mode.SINGLE);
     String model = Model.PRO.id;
@@ -200,7 +226,7 @@ class TradingDatabaseTest {
     decisions.tokens(key, 99);
     assertEquals(99, restarted.used(model, Purpose.TRADING));
     assertThrows(IllegalStateException.class, () -> decisions.tokens(key, 1));
-    db.update("update decisions set at_time=now()-interval '2 days' where id=?", key);
+    db.update("update decisions set at_time=now()-interval '2 days',accounted_at=now()-interval '2 days' where id=?", key);
     assertEquals(0, restarted.used(model, Purpose.TRADING));
     assertEquals(5001, restarted.used(model, Purpose.RESEARCH));
   }

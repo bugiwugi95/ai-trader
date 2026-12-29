@@ -115,7 +115,8 @@ class ShadowTest {
     var market = new ShadowMarket();
     market.shorted=shorted;
     market.quote(300,Instant.now());
-    book = new ShadowBook(memory,book.settings(),book.portfolios(),book.registry(),market.market,book.risk(),book.paper(),true);
+    book = new ShadowBook(memory,TestSettings.stock(),book.portfolios(),book.registry(),market.market,book.risk(),book.paper(),true);
+    book.portfolios().init(book.portfolio(),100000,Mode.MULTI_AGENT);
     agents = new Agents(memory,agents.catalog(),agents.queue(),agents.settings(),budgets,agents.tools(),market.market);
     agents.observe(book.snapshot("REGIME_CHANGED"));
     evidence();
@@ -132,24 +133,50 @@ class ShadowTest {
     var live = book.live().orElseThrow();
     assertEquals(State.ACTIVE,live.state());
     prompts.clear();
-    var at = live.activated().plusMillis(100);
+    var at = Instant.now();
     market.quote(300,at);
+    var before=book.portfolios().load(book.portfolio());
+    before.update(300,at.atZone(ZoneId.of("Europe/Moscow")).toLocalDate());
+    var fill=book.paper().execute(live.plan().proposal().spec().opening(),40,before.mark());
+    db.update("update strategy_versions set admission='BLOCKED' where strategy_id='BREAKOUT'");
+    assertFalse(book.portfolios().executePlan(book.portfolio(),before,live.plan(),market.market.current(at),
+        fill,null,()->true));
+    db.update("update strategy_versions set admission='APPROVED' where strategy_id='BREAKOUT'");
+    db.update("update agent_memory set trust='REJECTED' where role='RESEARCHER'");
+    assertFalse(book.portfolios().executePlan(book.portfolio(),before,live.plan(),market.market.current(at),
+        fill,null,()->true));
+    db.update("update agent_memory set trust='HYPOTHESIS' where role='RESEARCHER'");
     book.tick(live,at);
     assertEquals("EXECUTED",state());
     var account = book.portfolios().load(book.portfolio());
     assertEquals(shorted ? PositionSide.SHORT : PositionSide.LONG,account.positionSide());
     assertEquals(40,account.qty().intValueExact());
-    db.update("update settings set generation=generation+1");
-    var restarted = new ShadowBook(memory,book.settings(),book.portfolios(),book.registry(),market.market,book.risk(),book.paper(),true);
+    db.update("update settings set running=false,multi_paper=false,generation=generation+1");
+    var restarted = new ShadowBook(memory,book.settings(),book.portfolios(),book.registry(),market.market,book.risk(),book.paper(),false);
     restarted.recover();
-    var after = at.plusSeconds(5);
-    market.quote(shorted ? 280 : 320,after);
-    assertTrue(restarted.protect(after,null));
-    assertFalse(restarted.protect(after,null));
+    var scheduler=new ShadowScheduler(agents,restarted,null);
+    var extreme=Instant.now();
+    scheduler.accept(new SberMarket.Event(SberMarket.Type.PRICE_UPDATED,extreme,null,shorted ? 270 : 330));
+    market.disconnect();
+    scheduler.poll();
+    assertEquals(40,book.portfolios().load(book.portfolio()).qty().intValueExact());
+    market.quote(shorted ? 299 : 301,Instant.now());
+    scheduler.poll();
+    scheduler.poll();
     var flat = book.portfolios().load(book.portfolio());
     assertEquals(PositionSide.FLAT,flat.positionSide());
-    assertEquals(0,new BigDecimal(shorted ? "753.6008" : "750.4008").compareTo(flat.realized()),
+    assertEquals(0,new BigDecimal(shorted ? "-7.91996" : "-8.07996").compareTo(flat.realized()),
         flat.realized().toString());
+    var stored=db.queryForObject("select realized from orders where position_plan=? and action='CLOSE'",
+        BigDecimal.class,live.plan().id());
+    var cashFlows=db.queryForObject("""
+        select sum((case when o.side='BUY' then -1 else 1 end)*t.price*t.quantity-t.commission)
+        from trades t join orders o on o.id=t.order_id where position_plan=?
+        """,BigDecimal.class,live.plan().id());
+    assertEquals(0,cashFlows.compareTo(stored));
+    assertEquals(0,flat.realized().compareTo(stored));
+    assertEquals(0,stored.setScale(2,java.math.RoundingMode.HALF_UP).compareTo(
+        (BigDecimal)memory.performance(Instant.now().plusSeconds(1)).getFirst().get("net")));
     assertEquals(List.of(shorted ? "OPEN_SHORT" : "OPEN_LONG","CLOSE"),
         db.queryForList("select action from orders where position_plan=? order by plan_id nulls last",String.class,live.plan().id()));
     assertTrue(prompts.isEmpty());
@@ -164,6 +191,35 @@ class ShadowTest {
         select state,(select count(*) from orders) orders,(select count(*) from trades) trades
         from portfolios where id=?
         """,book.portfolio());
+  }
+
+  @Test
+  void proCannotSeeValidationAndHoldoutBeforeChoosingParameters() throws Exception {
+    String original=null;
+    for (int extra : List.of(0,100)) {
+      var bars=new ArrayList<Candle>();
+      for(int i=0;i<180;i++) {
+        double price=300+(i>=108 ? extra : 0);
+        bars.add(new Candle(Instant.ofEpochSecond(i*60L),price,price,price,price,100));
+      }
+      agents.research(book.snapshot("HOURLY"),new Dataset("SYNTHETIC:TEST",Frame.M1,bars));
+      String prompt=prompts.get(Model.PRO);
+      assertFalse(prompt.contains("snapshot\":"));
+      if (original!=null) assertEquals(original,prompt);
+      original=prompt;
+    }
+  }
+
+  @Test
+  void rejectedResearchDoesNotStoreRawBars() {
+    var broken = new Agents(memory,agents.catalog(),new GigaChatQueue((m,p) -> {
+      throw new IllegalStateException();
+    },TestSettings.stock(),budgets),agents.settings(),budgets,agents.tools(),fixture.market);
+    var bars=new ArrayList<Candle>();
+    for(int i=0;i<180;i++) bars.add(new Candle(Instant.ofEpochSecond(i*60L),300,300,300,300,100));
+    assertThrows(java.util.concurrent.CompletionException.class, () ->
+        broken.research(book.snapshot("HOURLY"),new Dataset("SYNTHETIC:FAIL",Frame.M1,bars)));
+    assertEquals(0,db.queryForObject("select count(*) from research_datasets where source='SYNTHETIC:FAIL'",Integer.class));
   }
 
   @Test
@@ -286,6 +342,12 @@ class ShadowTest {
     book.recover();
     assertEquals("INVALIDATED",state());
     assertTrue(book.live().isEmpty());
+  }
+
+  @Test
+  void seventhValidatedDatasetDoesNotHideFirstPair() throws Exception {
+    for (int day=0;day<7;day++) evidence(day);
+    assertEquals(7,memory.evidence().size());
   }
 
   @Test

@@ -46,6 +46,21 @@ class GigaChatQueueTest {
   }
 
   @Test
+  void failedCountDoesNotReserveOrGenerate() {
+    var provider = mock(AiProvider.class);
+    when(provider.promptTokens(Model.PRO,"test")).thenThrow(new IllegalStateException());
+    var other = new GigaChatQueue(provider,TestSettings.stock(),db);
+    try {
+      assertThrows(CompletionException.class, () ->
+          other.submit(key(Purpose.RESEARCH),"test",Instant.now().plusSeconds(5)).join());
+      verify(provider,never()).ask(any(),anyString());
+      verify(db,never()).reserve(any(),any(),any(),any(),anyLong(),anyLong(),anyInt(),any());
+    } finally {
+      other.shutdown();
+    }
+  }
+
+  @Test
   void waitingResearchGetsATurnAfterFourTradingCalls() throws Exception {
     var end=Instant.now().plusSeconds(10);
     var all=new ArrayList<CompletableFuture<?>>();
@@ -56,6 +71,21 @@ class GigaChatQueueTest {
     release.countDown();
     CompletableFuture.allOf(all.toArray(CompletableFuture[]::new)).get(3,TimeUnit.SECONDS);
     assertEquals(4,calls.indexOf("pro"));
+  }
+
+  @Test
+  void liteGetsATurnDuringPlanningBurst() throws Exception {
+    var end=Instant.now().plusSeconds(10);
+    var all=new ArrayList<CompletableFuture<?>>();
+    all.add(queue.submit(key(Purpose.RESEARCH),"running",end));
+    assertTrue(started.await(2,TimeUnit.SECONDS));
+    all.add(queue.submit(new Key("test",Mode.MULTI_AGENT,Model.LITE,Purpose.TRADING,UUID.randomUUID()),"lite",end));
+    for (int i=0;i<9;i++)
+      all.add(queue.submit(new Key("test",Mode.MULTI_AGENT,Model.MAX,Purpose.TRADING,UUID.randomUUID()),"max"+i,end));
+    release.countDown();
+    CompletableFuture.allOf(all.toArray(CompletableFuture[]::new)).get(3,TimeUnit.SECONDS);
+    assertEquals("max0",calls.get(1));
+    assertTrue(calls.indexOf("lite")<=5);
   }
 
   @Test

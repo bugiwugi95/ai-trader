@@ -19,6 +19,32 @@ class SberMarketTest {
     return events.stream().filter(e -> e.type() == type).count();
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
+  void sameBreakoutSignalAsBacktest(boolean shorted) {
+    var spec=new trader.research.StrategyRegistry.Spec(trader.research.StrategyRegistry.Id.BREAKOUT,shorted ? 2 : 1,10);
+    var bars=new ArrayList<trader.research.Backtester.Candle>();
+    market.status(true,now);
+    market.price(new Quote(300,now),now);
+    for (Frame frame : List.of(Frame.M1,Frame.M5)) {
+      var batch=new ArrayList<Bar>();
+      for (int i=140;i>0;i--) {
+        long t=now.getEpochSecond()-i*frame.seconds();
+        double price=i==1 ? shorted ? 298 : 302 : 300;
+        batch.add(new Bar(t,price,100,price+1,price-1));
+        if(frame==Frame.M1) bars.add(new trader.research.Backtester.Candle(
+            Instant.ofEpochSecond(t),price,price+1,price-1,price,100));
+      }
+      market.merge(frame,batch,now);
+    }
+    assertEquals(spec.opening(),market.signal(Frame.M1,spec,now));
+    bars.add(new trader.research.Backtester.Candle(now,300,300,300,300,100));
+    var result=new trader.research.Backtester(TestSettings.stock()).run(
+        new trader.research.Backtester.Dataset("SYNTHETIC",Frame.M1,bars),spec,
+        new trader.research.Backtester.Range(140,141,trader.research.Backtester.Phase.FULL),100000);
+    assertEquals(now,result.trades().getFirst().entered());
+  }
+
   @Test
   void replayOutOfOrderDisconnectAndStaleSession() {
     market.status(true, now.minusSeconds(1));

@@ -15,7 +15,10 @@ public class DecisionRepository {
   }
 
   private static final String TODAY =
-      " from decisions where at_time>=date_trunc('day',now(),'Europe/Moscow')";
+      """
+       from decisions where (coalesce(accounted_at,at_time)>=date_trunc('day',statement_timestamp(),'Europe/Moscow')
+         or tokens is null and at_time>=date_trunc('day',statement_timestamp(),'Europe/Moscow')-interval '5 minutes')
+      """;
 
   public record BudgetUsage(String model, Purpose purpose, long confirmed, long unknown) {
     public long charged() {
@@ -63,13 +66,13 @@ public class DecisionRepository {
   public long start(String id, String model, Mode mode, Purpose purpose, int reserve,
       java.util.UUID snapshot) {
     return db.queryForObject("""
-        insert into decisions(portfolio,model,mode_id,purpose,reserved,snapshot_id,verdict)
-        values(?,?,?,?,?,?,'Ошибка или нет ответа') returning id
+        insert into decisions(portfolio,model,mode_id,purpose,reserved,snapshot_id,verdict,at_time)
+        values(?,?,?,?,?,?,'Ошибка или нет ответа',clock_timestamp()) returning id
         """, Long.class, id, model, mode == null ? null : mode.name(), purpose.name(), reserve, snapshot);
   }
 
   public void tokens(long key, int count) {
-    if (count < 0 || db.update("update decisions set tokens=? where id=? and tokens is null", count, key) != 1)
+    if (count < 0 || db.update("update decisions set tokens=?,accounted_at=clock_timestamp() where id=? and tokens is null", count, key) != 1)
       throw new IllegalStateException("Неверное списание токенов");
   }
 

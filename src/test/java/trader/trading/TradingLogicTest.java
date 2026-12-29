@@ -93,7 +93,7 @@ class TradingLogicTest {
     when(db.queryForObject(anyString(), eq(Boolean.class), any(UUID.class))).thenReturn(true);
     when(db.queryForObject(anyString(), eq(Long.class))).thenReturn(0L);
     when(db.queryForObject(anyString(), eq(Long.class), any(Object[].class))).thenReturn(0L);
-    when(db.update(eq("update decisions set tokens=? where id=? and tokens is null"), anyInt(), anyLong())).thenReturn(1);
+    when(db.update(eq("update decisions set tokens=?,accounted_at=clock_timestamp() where id=? and tokens is null"), anyInt(), anyLong())).thenReturn(1);
     portfolio.update(300, LocalDate.now());
   }
 
@@ -194,7 +194,7 @@ class TradingLogicTest {
     when(giga.ask(eq(Model.LITE), anyString())).thenReturn(response(answer(true)));
     when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response(answer(false)));
     assertEquals(Side.BUY, advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40).side());
-    verify(db, times(2)).update("update decisions set tokens=? where id=? and tokens is null", 145, 0L);
+    verify(db, times(2)).update("update decisions set tokens=?,accounted_at=clock_timestamp() where id=? and tokens is null", 145, 0L);
     verify(giga, times(2)).ask(any(), anyString());
   }
 
@@ -220,7 +220,7 @@ class TradingLogicTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> advisor.assess("x", Mode.SINGLE, "SBER", snapshot, portfolio, 40).side());
-    verify(db).update("update decisions set tokens=? where id=? and tokens is null", 145, 0L);
+    verify(db).update("update decisions set tokens=?,accounted_at=clock_timestamp() where id=? and tokens is null", 145, 0L);
   }
 
   @Test
@@ -312,7 +312,7 @@ class TradingLogicTest {
     when(giga.ask(eq(Model.PRO), anyString())).thenReturn(response(answer(false)));
     assertEquals(Side.BUY, advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40).side());
     verify(giga).ask(eq(Model.PRO), anyString());
-    verify(db, times(2)).update("update decisions set tokens=? where id=? and tokens is null", 145, 0L);
+    verify(db, times(2)).update("update decisions set tokens=?,accounted_at=clock_timestamp() where id=? and tokens is null", 145, 0L);
   }
 
   @Test
@@ -321,7 +321,7 @@ class TradingLogicTest {
     assertThrows(
         InvalidDecisionException.class, () -> advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40));
     verify(giga, times(1)).ask(any(), anyString());
-    verify(db).update("update decisions set tokens=? where id=? and tokens is null", 145, 0L);
+    verify(db).update("update decisions set tokens=?,accounted_at=clock_timestamp() where id=? and tokens is null", 145, 0L);
     verify(db).update(eq("update decisions set verdict=? where id=?"), contains("Тикер"), eq(0L));
   }
 
@@ -330,7 +330,7 @@ class TradingLogicTest {
     when(giga.ask(any(), anyString())).thenReturn(new AiProvider.Reply(300, false, answer(false)));
     assertThrows(
         InvalidDecisionException.class, () -> advisor.assess("x", Mode.SINGLE, "SBER", snapshot, portfolio, 40));
-    verify(db).update("update decisions set tokens=? where id=? and tokens is null", 300, 0L);
+    verify(db).update("update decisions set tokens=?,accounted_at=clock_timestamp() where id=? and tokens is null", 300, 0L);
   }
 
   @Test

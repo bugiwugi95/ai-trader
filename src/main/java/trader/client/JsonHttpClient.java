@@ -54,7 +54,7 @@ public class JsonHttpClient {
     try {
       var requestBuilder =
           HttpRequest.newBuilder(URI.create(url))
-              .timeout(Duration.ofSeconds(30))
+              .timeout(Duration.ofSeconds(url.equals("https://api.giga.chat/v1/tokens/count") ? 6 : 30))
               .header("Accept", "application/json");
       if (headers.length > 0) requestBuilder.headers(headers);
       if (payload != null) {
@@ -64,7 +64,7 @@ public class JsonHttpClient {
                 payload instanceof String s ? s : JsonWriter.write(mapper, payload)));
       }
       var request = requestBuilder.build();
-      var response = clientFor(request.uri()).send(request, HttpResponse.BodyHandlers.ofString());
+      var response = clientFor(request.uri()).send(request, HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofString(), 4L * 1024 * 1024));
       if (response.statusCode() != 200)
         throw new IllegalStateException("HTTP " + response.statusCode());
       return mapper.readTree(response.body());
