@@ -36,16 +36,32 @@ public record TradingPlan(
         cancel, expires, limits, maxExecutions, paper, null);
   }
 
+  public static final class InvalidDecisionPrices extends IllegalArgumentException {
+    public final String values;
+
+    private InvalidDecisionPrices(String rule, TradeAction action, BigDecimal low, BigDecimal high,
+        BigDecimal stop, BigDecimal target, BigDecimal cancelAt) {
+      super(rule);
+      values = " action=" + action + " low=" + low + " high=" + high
+          + " stop=" + stop + " target=" + target + " cancelAt=" + cancelAt;
+    }
+  }
+
   public record Decision(Frame frame, TradeAction action, BigDecimal low, BigDecimal high,
       int seconds, BigDecimal stop, BigDecimal target, BigDecimal cancelAt, String reason) {
     public Decision {
-      new Proposal(null, frame, action, low, high, seconds, 0);
+      try {
+        new Proposal(null, frame, action, low, high, seconds, 0);
+      } catch (IllegalArgumentException e) {
+        if (!"PRICE_RANGE".equals(e.getMessage()) && !"PRICE_SCALE".equals(e.getMessage())) throw e;
+        throw new InvalidDecisionPrices(e.getMessage(), action, low, high, stop, target, cancelAt);
+      }
       if (reason.isBlank() || reason.length() > 180 || !reason.matches(".*[А-Яа-яЁё].*"))
         throw new IllegalArgumentException("REASON");
       for (var level : java.util.List.of(stop, target, cancelAt))
         if (level.scale() > 9 || level.scale() < -9 || level.signum() < 0
             || level.compareTo(BigDecimal.valueOf(1e9)) > 0)
-          throw new IllegalArgumentException("PRICE_RANGE");
+          throw new InvalidDecisionPrices("PRICE_RANGE", action, low, high, stop, target, cancelAt);
       boolean valid = switch (action) {
         case OPEN_LONG -> stop.signum() > 0 && stop.compareTo(cancelAt) <= 0
             && cancelAt.compareTo(low) < 0 && target.compareTo(high) > 0;
@@ -53,7 +69,7 @@ public record TradingPlan(
             && cancelAt.compareTo(high) > 0;
         case CLOSE, HOLD -> cancelAt.signum() == 0 && stop.signum() == 0 && target.signum() == 0;
       };
-      if (!valid) throw new IllegalArgumentException("LEVELS");
+      if (!valid) throw new InvalidDecisionPrices("LEVELS", action, low, high, stop, target, cancelAt);
     }
 
     public Proposal proposal(int hour) {

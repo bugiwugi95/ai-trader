@@ -93,10 +93,13 @@ public record Agents(
         Без позиции выбирай OPEN_LONG или обеспеченный OPEN_SHORT. С позицией выбирай CLOSE при исчерпании идеи или для фиксации прибыли.
         HOLD допустим в обоих случаях. Укажи конкретную причину ожидания или удержания.
         Задай исполнимый диапазон входа или выхода. Для исполнения сейчас включи текущую цену и запас на движение следующей котировки.
-        frame из frames, low..high диапазон исполнения, seconds 30..3600. Выбери цену отмены cancelAt:
-        LONG stop<=cancelAt<low, SHORT high<cancelAt<=stop. До входа касание цели тоже отменяет план. Цены положительные до 9 знаков, учитывай
-        обе комиссии и проскальзывание, stopLoss и takeProfit — предельные доли для всего диапазона.
-        Для HOLD и CLOSE stop=target=cancelAt=0. reason по-русски до 180 символов, обоснуй движение.
+        frame из frames, seconds целое 30..3600. Цены в рублях, не проценты, максимум 9 знаков после точки, без экспоненты.
+        Всегда 0 < low <= high <= 1000000000, включая HOLD и CLOSE. Для HOLD задай low=high=quote.price.
+        Для CLOSE укажи положительный диапазон выхода. Только для HOLD и CLOSE задай stop=target=cancelAt=0.
+        OPEN_LONG: 0 < stop <= cancelAt < low <= high < target <= 1000000000.
+        OPEN_SHORT: 0 < target < low <= high < cancelAt <= stop <= 1000000000.
+        До входа касание цели тоже отменяет план. Учитывай обе комиссии и проскальзывание,
+        stopLoss и takeProfit — предельные доли для всего диапазона. reason по-русски до 180 символов, обоснуй движение.
         Направление и цены примера условны. Выбери действие только по данным.
         Пример формата:
         {"frame":"M1","action":"OPEN_LONG","low":300,"high":300.1,"seconds":180,"stop":298,"target":303,"cancelAt":299,"reason":"Пробой с ростом объёма"}
@@ -288,6 +291,7 @@ public record Agents(
         if (Set.of("TIME_WINDOW", "ACTION_SPEC", "PRICE_RANGE", "PRICE_SCALE",
             "LEVELS", "REASON", "PATTERN", "FRAME", "HYPOTHESIS").contains(rule)) detail += "." + rule;
       }
+      if (cause.getCause() instanceof InvalidDecisionPrices prices) detail += prices.values;
       org.slf4j.LoggerFactory.getLogger(Agents.class).warn(
           "event=agent_rejected role={} model={} snapshot={} stage={} reason={} detail={} shape={} chars={} offset={} age_ms={}",
           role, model, s.id(), stage, reason, detail, shape, chars,
