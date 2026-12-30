@@ -64,7 +64,7 @@ public record ShadowPlanRepository(AgentMemory memory) {
   }
 
   public void end(TradingPlan p, State state, String reason) {
-    memory
+    int changed = memory
         .db()
         .update(
             """
@@ -79,6 +79,8 @@ public record ShadowPlanRepository(AgentMemory memory) {
             p.id(),
             p.version(),
             AiTraderApplication.INSTANCE);
+    if (changed == 1) org.slf4j.LoggerFactory.getLogger(ShadowPlanRepository.class).info(
+        "event=plan_ended snapshot={} plan={} state={} reason={}", p.snapshot(), p.id(), state, reason);
   }
 
   public void recover(boolean paperMode) {

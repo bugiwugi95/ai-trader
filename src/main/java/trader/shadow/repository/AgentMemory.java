@@ -67,7 +67,7 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
         s.id(),
         role.name(),
         model.id,
-        role == AgentRole.RESEARCHER ? 3 : 4,
+        role == AgentRole.RESEARCHER ? 3 : 5,
         json(skills),
         json(s),
         s.generation(),
@@ -92,16 +92,20 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
   }
 
   public Optional<Observation> observation() {
+    return latest(AgentRole.OBSERVER, Observation.class);
+  }
+
+  public <T> Optional<T> latest(AgentRole role, Class<T> type) {
     return db
         .query(
             """
         select result from (
-          select result,trust,expires from agent_memory where role='OBSERVER'
+          select result,trust,expires from agent_memory where role=?
             and available<=statement_timestamp() and generation=(select generation from settings where id=1)
           order by started desc limit 1
         ) recent where trust='INTERPRETATION' and expires>statement_timestamp()
         """,
-            (rs, i) -> read(rs.getString(1), Observation.class))
+            (rs, i) -> read(rs.getString(1), type), role.name())
         .stream()
         .findFirst();
   }
@@ -177,8 +181,9 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
         """
         select strategy,state,reason,net,extract(hour from at_time at time zone 'Europe/Moscow') as hour_msk
         from (
-          select coalesce(plan#>>'{proposal,spec,id}', 'ULTRA') as strategy,state,reason,round(net,2) as net,finished as at_time
-            from shadow_plans where finished is not null and reason is distinct from 'PAPER'
+          select coalesce(plan#>>'{proposal,spec,id}', case when a.prompt_version>=5 then 'MAX' else 'ULTRA' end) as strategy,state,p.reason,round(net,2) as net,finished as at_time
+            from shadow_plans p join agent_memory a on a.snapshot=p.snapshot and a.role='TRADER'
+            where finished is not null and p.reason is distinct from 'PAPER'
           union all
           select strategy_version,'PAPER',exit_reason,round(realized,2),at_time from orders where realized is not null
         ) recent where at_time between statement_timestamp()-interval '30 days'
@@ -191,7 +196,7 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
     db.update(
         """
         with old as (select snapshot,role from agent_memory a
-          where expires < now()-interval '30 days' and role='OBSERVER'
+          where expires < now()-interval '30 days' and role in ('OBSERVER','ANALYST')
           order by expires limit 500 for update skip locked),
         removed as (delete from agent_memory a using old o where a.snapshot=o.snapshot and a.role=o.role
           returning (started at time zone 'Europe/Moscow')::date as day,a.role,trust)
@@ -227,8 +232,8 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
           (select prev.available from agent_memory prev where prev.role=a.role
             and prev.trust in ('INTERPRETATION','HYPOTHESIS') and prev.available is not null
             order by prev.started desc limit 1)
-        from settings s cross join (values ('OBSERVER'),('TRADER'),('REVIEWER'),('RESEARCHER')) r(wanted)
-        cross join lateral (select * from agent_memory where role=r.wanted order by started desc limit 1) a
+        from settings s cross join (values ('OBSERVER'),('TRADER'),('ANALYST'),('RESEARCHER')) r(wanted)
+        cross join lateral (select * from agent_memory where role=r.wanted and (role<>'TRADER' or prompt_version>=5) order by started desc limit 1) a
         left join shadow_plans p on p.snapshot=a.snapshot and a.role='TRADER'
         where s.id=1
         """,
@@ -244,9 +249,9 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
         db.query(
             """
         select role,trust,reason,result->>'regime',result->>'opportunity',
-          result#>>'{spec,id}',result->>'verdict',expires<=statement_timestamp()
-        from (values ('OBSERVER'),('RESEARCHER'),('TRADER'),('REVIEWER')) as r(wanted)
-        cross join lateral (select * from agent_memory where role=r.wanted order by started desc limit 1) a
+          result#>>'{spec,id}',result->>'action',expires<=statement_timestamp()
+        from (values ('OBSERVER'),('RESEARCHER'),('TRADER'),('ANALYST')) as r(wanted)
+        cross join lateral (select * from agent_memory where role=r.wanted and (role<>'TRADER' or prompt_version>=5) order by started desc limit 1) a
         """,
             (rs, i) ->
                 switch (AgentRole.valueOf(rs.getString(1))) {
@@ -256,8 +261,9 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
                               + " "
                               + Objects.toString(rs.getString(5), "");
                       case RESEARCHER -> "Pro · " + Objects.toString(rs.getString(6), "—");
-                      case TRADER -> "Ultra · " + Objects.toString(rs.getString(6), "—");
-                      case REVIEWER -> "Max · " + Objects.toString(rs.getString(7), "—");
+                      case ANALYST -> "Ultra · " + Objects.toString(rs.getString(5), "—");
+                      case REVIEWER -> "Архив";
+                      case TRADER -> "Max · " + Objects.toString(rs.getString(7), "—");
                     }
                     + " "
                     + Objects.toString(rs.getString(3), rs.getString(2))
@@ -299,13 +305,6 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
 
   public void rejectExperiment(UUID id) {
     db.update("update agent_memory set trust='REJECTED',reason='EXPERIMENT' where snapshot=?", id);
-  }
-
-  public void linkPlan(UUID planId, UUID snapshot) {
-    db.update(
-        "update agent_memory set plan_snapshot=? where snapshot=? and role='REVIEWER'",
-        planId,
-        snapshot);
   }
 
   public void linkDataset(String dataset, UUID snapshot) {

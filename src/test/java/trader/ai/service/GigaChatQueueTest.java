@@ -134,14 +134,14 @@ class GigaChatQueueTest {
             new Key("test", Mode.MULTI_AGENT, Model.LITE, Purpose.TRADING, UUID.randomUUID()),
             "lite",
             end);
-    var ultra =
+    var max =
         queue.submit(
-            new Key("test", Mode.MULTI_AGENT, Model.ULTRA, Purpose.TRADING, UUID.randomUUID()),
-            "ultra",
+            new Key("test", Mode.MULTI_AGENT, Model.MAX, Purpose.TRADING, UUID.randomUUID()),
+            "max",
             end);
     release.countDown();
-    CompletableFuture.allOf(first, lite, ultra).get(2, TimeUnit.SECONDS);
-    assertEquals(List.of("running", "ultra", "lite"), calls);
+    CompletableFuture.allOf(first, lite, max).get(2, TimeUnit.SECONDS);
+    assertEquals(List.of("running", "max", "lite"), calls);
   }
 
   @Test

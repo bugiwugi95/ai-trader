@@ -17,6 +17,14 @@ public final class AgentResponse {
   public record Observation(
       Regime regime, TradeAction opportunity, Change change, boolean reconsider) {}
 
+  public record Analysis(trader.market.client.SberMarket.Frame frame, TradeAction opportunity,
+                         String pattern) {
+    public Analysis {
+      if (pattern.isBlank() || pattern.length() > 120 || pattern.chars().anyMatch(Character::isISOControl))
+        throw new IllegalArgumentException("PATTERN");
+    }
+  }
+
   public enum Pattern {
     TREND_CONTINUATION,
     FAILED_BREAKOUT,

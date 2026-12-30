@@ -72,6 +72,7 @@ class OfficialDiagnostic {
       if (!data.source().equals("TINVEST:SBER")) throw new IllegalStateException();
       for (int i = 0; i < rounds; i++) {
         agents.observe(book.snapshot("DIAGNOSTIC"));
+        agents.analyze(book.snapshot("DIAGNOSTIC"));
         agents.research(book.snapshot("DIAGNOSTIC"), data);
         book.propose(book.snapshot("DIAGNOSTIC"), agents);
         book.plans()
@@ -99,10 +100,9 @@ class OfficialDiagnostic {
       System.out.println(
           db.queryForMap(
               """
-          select percentile_cont(array[0.5,0.95]) within group(order by extract(epoch from m.available-u.started)*1000)
-            ultra_max_ms,count(*) reviewed,count(*) filter(where m.result->>'verdict'='APPROVE') approved
-          from agent_memory u join agent_memory m on m.plan_snapshot=u.snapshot
-          where u.generation=? and u.role='TRADER' and m.role='REVIEWER'
+          select percentile_cont(array[0.5,0.95]) within group(order by extract(epoch from available-started)*1000)
+            max_ms,count(*) decisions,count(*) filter(where result->>'action'='HOLD') holds
+          from agent_memory where generation=? and role='TRADER' and prompt_version>=5
           """,
               generation));
     }

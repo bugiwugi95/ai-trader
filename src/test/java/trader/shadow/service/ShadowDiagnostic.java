@@ -94,6 +94,8 @@ class ShadowDiagnostic {
       fixture.quote(300, Instant.now());
       agents.observe(shadow.snapshot("SYNTHETIC_CONTROL"));
       fixture.quote(300, Instant.now());
+      agents.analyze(shadow.snapshot("SYNTHETIC_CHART"));
+      fixture.quote(300, Instant.now());
       agents.research(
           shadow.snapshot("SYNTHETIC_HISTORY"),
           new Dataset("SYNTHETIC", SberMarket.Frame.M1, bars));

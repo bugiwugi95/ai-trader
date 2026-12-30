@@ -7,8 +7,8 @@ import trader.config.TradingProperties.*;
 
 public enum TokenBudget {
   LITE("Наблюдатель · Lite", Model.LITE, Purpose.TRADING),
-  ULTRA("Трейдер · Ultra", Model.ULTRA, Purpose.TRADING),
-  MAX("Контролёр · Max", Model.MAX, Purpose.TRADING),
+  ULTRA("Трейдер · Max", Model.ULTRA, Purpose.TRADING),
+  MAX("Аналитик · Ultra", Model.MAX, Purpose.TRADING),
   PRO("Исследователь · Pro", Model.PRO, Purpose.RESEARCH);
 
   public final String title;
