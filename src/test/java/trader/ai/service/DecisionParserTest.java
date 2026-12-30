@@ -55,6 +55,8 @@ class DecisionParserTest {
   @Test
   void rejectsAmbiguousInputAndMalformedDecisions() {
     String block = "```json\n" + JSON + "\n```";
+    assertEquals(parser.parse(JSON, "SBER"),
+        parser.parse(JSON.replace("{", "{\"extra\":true,"), "SBER"));
     for (String invalid :
         Arrays.asList(
             null,
@@ -74,8 +76,7 @@ class DecisionParserTest {
             JSON.replace("SBER", "BTC"),
             JSON.replace("false", "0"),
             JSON.replace("Сигнал MACD", " "),
-            JSON.replace("{", "{\"review\":true,"),
-            JSON.replace("{", "{\"extra\":true,")))
+            JSON.replace("{", "{\"review\":true,")))
       assertThrows(InvalidDecisionException.class, () -> parser.parse(invalid, "SBER"));
   }
 

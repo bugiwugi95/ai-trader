@@ -91,19 +91,18 @@ public record ShadowBook(
       return current.positionPlan() != null
           && current.positionPlan().equals(s.portfolio().positionPlan());
     }
-    return current.qty().signum() == 0 && risk.limit(s.portfolio()).isEmpty()
-        && plan.decision().safe(limits());
+    return current.qty().signum() == 0;
   }
 
   public void propose(Snapshot s, Agents agents) throws Exception {
     boolean flat = s.portfolio().qty().signum() == 0;
     int hour = s.captured().atZone(MSK).getHour();
-    String block = portfolios.pending(portfolio()).isPresent() ? "PENDING" : flat ? risk.limit(s.portfolio()) : "";
-    if (!block.isEmpty()) {
-      LOG.info("event=max_skipped snapshot={} reason={}", s.id(), block);
+    if (portfolios.pending(portfolio()).isPresent()) {
+      LOG.info("event=max_skipped snapshot={} reason=PENDING", s.id());
       return;
     }
-    var d = agents.decide(s, Map.of("limits", limits(),
+    var d = agents.decide(s, Map.of("limits", Map.of("position", settings.position(),
+        "fee", settings.fee(), "slippage", settings.slippage(), "lot", Market.STOCK.step()),
         "lite", advice(AgentRole.OBSERVER, trader.shadow.dto.AgentResponse.Observation.class),
         "ultra", advice(AgentRole.ANALYST, trader.shadow.dto.AgentResponse.Analysis.class),
         "research", research(s), "open", flat ? List.of() : List.of(plans.opening(s.portfolio().positionPlan()))));
@@ -111,13 +110,8 @@ public record ShadowBook(
         s.id(), d.action(), d.frame(), d.low(), d.high(), d.stop(), d.target(), d.cancelAt(), d.seconds(),
         d.reason().replaceAll("[\\p{C}\\p{Zl}\\p{Zp}]", " "));
     if (d.action() == TradeAction.HOLD) return;
-    String invalid = null;
-    if (flat == (d.action() == TradeAction.CLOSE)) invalid = "POSITION";
-    else if (!d.safe(limits())) invalid = "RISK_AFTER_COSTS";
-    else if (!s.market().frames().containsKey(d.frame())) invalid = "FRAME";
-    else if (d.cancelled(BigDecimal.valueOf(s.market().quote().price()))) invalid = "LEVEL";
-    if (invalid != null) {
-      LOG.info("event=max_rejected snapshot={} reason={}", s.id(), invalid);
+    if (d.cancelled(BigDecimal.valueOf(s.market().quote().price()))) {
+      LOG.info("event=max_rejected snapshot={} reason=LEVEL", s.id());
       return;
     }
     var plan = new TradingPlan(UUID.randomUUID(), plans.nextVersion(), s.id(), "SBER", d.proposal(hour),
@@ -187,8 +181,7 @@ public record ShadowBook(
   }
 
   private String protection(Portfolio account, Extremes range, Instant opened, Instant now, Decision decision) {
-    var reason = risk.limit(account);
-    if (reason.isEmpty() && decision != null) reason = decision.hit(account.mark());
+    var reason = decision == null ? risk.limit(account) : decision.hit(account.mark());
     if (!reason.isEmpty() || range == null) return reason;
     var mark = account.mark();
     var day = now.atZone(MSK).toLocalDate();
@@ -199,12 +192,13 @@ public record ShadowBook(
       if (!event.at().isAfter(opened)) continue;
       if (event.at().isAfter(now)) throw new IllegalStateException("Ожидание цены");
       account.update(event.price(), day);
-      reason = risk.limit(account);
-      if (reason.isEmpty() && decision != null) reason = decision.hit(account.mark());
+      reason = decision == null ? risk.limit(account) : decision.hit(account.mark());
       account.update(mark.doubleValue(), day);
       if (!reason.isEmpty()) return reason;
-      reason = risk.limit(account);
-      if (!reason.isEmpty()) return reason;
+      if (decision == null) {
+        reason = risk.limit(account);
+        if (!reason.isEmpty()) return reason;
+      }
     }
     return "";
   }
@@ -291,9 +285,9 @@ public record ShadowBook(
       boolean sell = closing ? !account.shorted() : p.action() == TradeAction.OPEN_SHORT;
       var side = sell ? Side.SELL : Side.BUY;
       double qty =
-          closing ? account.qty().doubleValue() : risk.size(account, Market.STOCK, Side.BUY);
+          closing ? account.qty().doubleValue() : risk.maxPaperEntrySize(account);
       if (qty <= 0) {
-        plans.end(plan, INVALIDATED, "ZERO_SIZE_OR_RISK");
+        plans.end(plan, INVALIDATED, "ZERO_SIZE");
         return;
       }
       if (paperMode) {

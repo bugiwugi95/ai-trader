@@ -27,10 +27,11 @@ class ContractTest {
   }
 
   @Test
-  void rejectsInjectionCoercionAndAmbiguity() {
+  void ignoresExtraFieldsButRejectsCoercionAndAmbiguity() throws Exception {
+    assertEquals(new Review(Verdict.APPROVE, Reason.OK),
+        Agents.parse("{\"verdict\":\"APPROVE\",\"reason\":\"OK\",\"sql\":\"select 1\"}", Review.class));
     for (String text :
         new String[] {
-          "{\"verdict\":\"APPROVE\",\"reason\":\"OK\",\"sql\":\"select 1\"}",
           "{\"verdict\":\"APPROVE\",\"reason\":\"OK\"} {}",
           "{\"verdict\":\"VETO\",\"verdict\":\"APPROVE\",\"reason\":\"OK\"}",
           "{\"verdict\":0,\"reason\":\"OK\"}",
@@ -39,18 +40,18 @@ class ContractTest {
   }
 
   @Test
-  void autonomousPlanCoversBothFeesAndEntireRange() throws Exception {
+  void autonomousPlanUsesTraderLevels() throws Exception {
     var json = """
         {"frame":"M1","action":"OPEN_LONG","low":299,"high":301,"seconds":180,
          "stop":295,"target":310,"cancelAt":296,"reason":"Пробой уровня"}
         """;
-    var limits = new Limits(.15, .03, .1, .03, .06, .001, .001);
     var decision = Agents.parse(json, Decision.class);
-    assertTrue(decision.safe(limits));
     assertTrue(decision.cancelled(java.math.BigDecimal.valueOf(296)));
     assertFalse(decision.cancelled(java.math.BigDecimal.valueOf(296.01)));
-    assertFalse(Agents.parse(json.replace("310", "302"), Decision.class).safe(limits));
-    assertFalse(Agents.parse(json.replace("295", "290"), Decision.class).safe(limits));
+    assertEquals("Фиксация прибыли", Agents.parse(json.replace("310", "301.01"), Decision.class)
+        .hit(new java.math.BigDecimal("301.01")));
+    assertEquals("", Agents.parse(json.replace("295", "280"), Decision.class)
+        .hit(java.math.BigDecimal.valueOf(285)));
     for (String invalid : new String[]{json.replace("296", "299"), json.replace("310", "300"),
         json.replace("180", "3601"), json.replace("Пробой уровня", ""), json.replace("OPEN_LONG", "CLOSE")})
       assertThrows(Exception.class, () -> Agents.parse(invalid, Decision.class));

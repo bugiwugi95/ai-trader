@@ -51,22 +51,34 @@ record GigaChatRequestExecutor(
       decisions.tokens(id, 0);
       throw new TimeoutException();
     }
+    AiProvider.Reply reply;
     try {
-      var reply = provider.ask(k.model(), job.prompt());
+      reply = provider.ask(k.model(), job.prompt());
+    } catch (RuntimeException e) {
+      String code = e instanceof InvalidDecisionException ? "INVALID_USAGE" : "PROVIDER";
+      decisions.reject(id, code);
+      decisions.recordFailure(id, code, null);
+      throw e;
+    }
+    try {
       if (reply.tokens() < 1) throw new InvalidDecisionException("Неизвестен расход токенов");
       decisions.tokens(id, reply.tokens());
       if (reply.tokens() > reserve)
         throw new InvalidDecisionException("Ответ превысил резерв токенов");
-      if (!reply.complete()) throw new InvalidDecisionException("Генерация не завершена");
       if (expired(job)) {
         decisions.reject(id, "Ответ устарел");
+        decisions.recordFailure(id, "STALE_REPLY", reply.text());
         throw new TimeoutException();
       }
-      if (k.mode() != Mode.MULTI_AGENT && k.purpose() == Purpose.RESEARCH)
+      var answer = new Answer(id, reply);
+      if (k.mode() != Mode.MULTI_AGENT && k.purpose() == Purpose.RESEARCH) {
+        answer.content();
         decisions.complete(id, "Исследование", "{}");
-      return new Answer(id, reply);
+      }
+      return answer;
     } catch (InvalidDecisionException e) {
       decisions.reject(id, e.getMessage());
+      decisions.recordFailure(id, reply.complete() ? "INVALID_USAGE" : "INCOMPLETE", reply.text());
       throw e;
     }
   }

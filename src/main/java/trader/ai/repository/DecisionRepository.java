@@ -137,6 +137,56 @@ public class DecisionRepository {
             != 1) throw new IllegalStateException("Неверное списание токенов");
   }
 
+  public void recordFailure(long key, String code, String response) {
+    db.update("""
+        insert into model_failures(decision_id,snapshot,model,role,error_code,response_excerpt)
+        select id,snapshot_id,model,agent_role,?,? from decisions where id=?
+        on conflict (decision_id) do nothing
+        """, code, diagnostic(response), key);
+  }
+
+  @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 3600000)
+  public void purgeFailures() {
+    db.update("delete from model_failures where created_at < now() - interval '7 days'");
+  }
+
+  // Never persist free text, unknown keys, headers or parser messages from untrusted replies.
+  private static final Set<String> FIELDS = Set.of("action", "frame", "low", "high", "seconds",
+      "stop", "target", "cancelAt", "reason", "instrument", "confidence", "review", "regime",
+      "opportunity", "change", "reconsider", "pattern", "spec", "id", "version", "value", "alternative");
+  private static final Set<String> NUMBERS = Set.of("low", "high", "seconds", "stop", "target",
+      "cancelAt", "confidence", "version", "value", "alternative");
+  private static final Set<String> VALUES = Set.of("SBER", "BUY", "SELL", "OPEN_LONG", "OPEN_SHORT",
+      "CLOSE", "HOLD", "M1", "M5", "M15", "H1");
+  private static final com.fasterxml.jackson.core.JsonFactory JSON = new com.fasterxml.jackson.core.JsonFactory();
+
+  private static String diagnostic(String response) {
+    if (response == null) return null;
+    String text = response.strip().replaceFirst("^\uFEFF?```(?i:json)?", "").strip();
+    var out = new StringBuilder("chars=" + response.length());
+    try (var parser = JSON.createParser(text.substring(0, Math.min(4096, text.length())))) {
+      while (out.length() < 1000 && parser.nextToken() != null) {
+        String name = parser.currentName();
+        boolean known = name != null && FIELDS.contains(name);
+        if (!known && parser.currentToken().isStructStart() && name != null) {
+          parser.skipChildren();
+          out.append(" [hidden]");
+          continue;
+        }
+        out.append(' ').append(switch (parser.currentToken()) {
+          case FIELD_NAME -> known ? name + "=" : "?=";
+          case VALUE_STRING -> known && VALUES.contains(parser.getText()) ? parser.getText() : "[text]";
+          case VALUE_NUMBER_INT, VALUE_NUMBER_FLOAT ->
+              known && NUMBERS.contains(name) && parser.getTextLength() <= 16 ? parser.getText() : "[number]";
+          default -> parser.getText();
+        });
+      }
+    } catch (java.io.IOException malformed) {
+      out.append(" [invalid JSON]");
+    }
+    return out.toString();
+  }
+
   public void reject(long key, String reason) {
     db.update("update decisions set verdict=? where id=?", "Отклонено: " + reason, key);
   }

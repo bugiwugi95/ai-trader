@@ -255,7 +255,7 @@ class TradingLogicTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> advisor.assess("x", Mode.SINGLE, "SBER", snapshot, portfolio, 40).side());
-    verify(db)
+    verify(db, times(2))
         .update(
             "update decisions set tokens=?,accounted_at=clock_timestamp() where id=? and tokens is null",
             145,
@@ -374,13 +374,13 @@ class TradingLogicTest {
     assertThrows(
         InvalidDecisionException.class,
         () -> advisor.assess("x", Mode.CASCADE, "SBER", snapshot, portfolio, 40));
-    verify(giga, times(1)).ask(any(), anyString());
-    verify(db)
+    verify(giga, times(2)).ask(eq(Model.LITE), anyString());
+    verify(db, times(2))
         .update(
             "update decisions set tokens=?,accounted_at=clock_timestamp() where id=? and tokens is null",
             145,
             0L);
-    verify(db).update(eq("update decisions set verdict=? where id=?"), contains("Тикер"), eq(0L));
+    verify(db, times(2)).update(eq("update decisions set verdict=? where id=?"), contains("Тикер"), eq(0L));
   }
 
   @Test
@@ -389,7 +389,7 @@ class TradingLogicTest {
     assertThrows(
         InvalidDecisionException.class,
         () -> advisor.assess("x", Mode.SINGLE, "SBER", snapshot, portfolio, 40));
-    verify(db)
+    verify(db, times(2))
         .update(
             "update decisions set tokens=?,accounted_at=clock_timestamp() where id=? and tokens is null",
             300,

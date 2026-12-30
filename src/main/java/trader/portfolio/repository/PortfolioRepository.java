@@ -366,7 +366,7 @@ public class PortfolioRepository {
             account.cash(),
             id)
         || pending(id).isPresent()) return false;
-    if (plan.decision() != null) return plan.paper() && plan.decision().safe(plan.limits());
+    if (plan.decision() != null) return plan.paper();
     return close || lockAdmission(plan);
   }
 
