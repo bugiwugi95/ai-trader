@@ -11,6 +11,7 @@ public class TelegramNavigation {
           Map.entry("/start", "🏠 Главное меню"),
           Map.entry("/status", "📊 Статус"),
           Map.entry("/trades", "📈 Сделки"),
+          Map.entry("/experience", "📚 Опыт Max"),
           Map.entry("/analysis", "🔍 Рынок"),
           Map.entry("/budgets", "🧮 Бюджеты ИИ"),
           Map.entry("/cancel", "Отмена"),
@@ -32,6 +33,7 @@ public class TelegramNavigation {
   public Map<String, List<List<Map<String, String>>>> keyboard(String screen) {
     var rows = new ArrayList<List<Map<String, String>>>();
     switch (screen) {
+      case "/trades" -> rows.add(row("/experience"));
       case "/start" -> {
         for (int i = 0; i < MENU.size(); i += 2) rows.add(row(MENU.get(i), MENU.get(i + 1)));
       }

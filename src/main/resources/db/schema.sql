@@ -218,3 +218,11 @@ create table model_failures (
   response_excerpt text,
   created_at timestamptz not null default clock_timestamp()
 );
+
+--changeset trader:16
+alter table orders add column experience_snapshot uuid, add column experience_started timestamptz;
+
+--changeset trader:17
+-- Two workers reading the same summary must not publish competing successors.
+create unique index experience_revision on agent_memory (((result->>'revision')::bigint))
+  where role='RESEARCHER' and prompt_version=4 and trust='INTERPRETATION';

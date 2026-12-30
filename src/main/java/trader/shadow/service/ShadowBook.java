@@ -126,7 +126,7 @@ public record ShadowBook(
         "fee", settings.fee(), "slippage", settings.slippage(), "lot", Market.STOCK.step()),
         "lite", advice(AgentRole.OBSERVER, trader.shadow.dto.AgentResponse.Observation.class),
         "ultra", advice(AgentRole.ANALYST, trader.shadow.dto.AgentResponse.Analysis.class),
-        "research", research(s), "open", positionContext(s)));
+        "experience", experience(s), "research", research(s), "open", positionContext(s)));
     LOG.info("event=max_decision snapshot={} action={} frame={} range={}..{} stop={} target={} cancel={} ttl={} reason={}",
         s.id(), d.action(), d.frame(), d.low(), d.high(), d.stop(), d.target(), d.cancelAt(), d.seconds(),
         d.reason().replaceAll("[\\p{C}\\p{Zl}\\p{Zp}]", " "));
@@ -147,6 +147,16 @@ public record ShadowBook(
       return memory.latest(role, type).stream().toList();
     } catch (RuntimeException unavailable) {
       LOG.warn("event=advice_unavailable role={}", role);
+      return List.of();
+    }
+  }
+
+  private List<AgentMemory.Experience> experience(Snapshot s) {
+    if (!paperMode) return List.of();
+    try {
+      return memory.experience(s.captured());
+    } catch (RuntimeException unavailable) {
+      LOG.warn("event=experience_unavailable");
       return List.of();
     }
   }
