@@ -77,18 +77,28 @@ public record TradingPlan(
     }
 
     public boolean cancelled(BigDecimal price) {
-      return !hit(price).isEmpty() || switch (action) {
+      return levelAt(price) != Level.NONE || switch (action) {
         case OPEN_LONG -> price.compareTo(cancelAt) <= 0;
         case OPEN_SHORT -> price.compareTo(cancelAt) >= 0;
         default -> false;
       };
     }
 
-    public String hit(BigDecimal price) {
-      if (stop.signum() == 0) return "";
+    public enum Level { NONE, STOP, TARGET }
+
+    public Level levelAt(BigDecimal price) {
+      if (stop.signum() == 0) return Level.NONE;
       int direction = action == TradeAction.OPEN_LONG ? 1 : -1;
-      if (direction * price.compareTo(stop) <= 0) return "Стоп-лосс";
-      return direction * price.compareTo(target) >= 0 ? "Фиксация прибыли" : "";
+      if (direction * price.compareTo(stop) <= 0) return Level.STOP;
+      return direction * price.compareTo(target) >= 0 ? Level.TARGET : Level.NONE;
+    }
+
+    public String hit(BigDecimal price) {
+      return switch (levelAt(price)) {
+        case STOP -> "Стоп-лосс";
+        case TARGET -> "Достигнута цена цели";
+        case NONE -> "";
+      };
     }
   }
 

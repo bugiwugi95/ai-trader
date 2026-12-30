@@ -48,7 +48,7 @@ class ContractTest {
     var decision = Agents.parse(json, Decision.class);
     assertTrue(decision.cancelled(java.math.BigDecimal.valueOf(296)));
     assertFalse(decision.cancelled(java.math.BigDecimal.valueOf(296.01)));
-    assertEquals("Фиксация прибыли", Agents.parse(json.replace("310", "301.01"), Decision.class)
+    assertEquals("Достигнута цена цели", Agents.parse(json.replace("310", "301.01"), Decision.class)
         .hit(new java.math.BigDecimal("301.01")));
     assertEquals("", Agents.parse(json.replace("295", "280"), Decision.class)
         .hit(java.math.BigDecimal.valueOf(285)));
