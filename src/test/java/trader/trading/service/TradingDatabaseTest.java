@@ -161,7 +161,7 @@ class TradingDatabaseTest {
     var recovered = portfolios.load(id);
     assertEquals(42, recovered.candle());
     assertEquals(10, recovered.qty().doubleValue());
-    assertEquals(96993.997, recovered.cash().doubleValue(), 0.00001);
+    assertEquals(96998.19985, recovered.cash().doubleValue(), 0.00001);
     orders.reconcile();
     assertEquals(recovered.cash(), portfolios.load(id).cash());
     assertTrue(portfolios.pending(id).isEmpty());

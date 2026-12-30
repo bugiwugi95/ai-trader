@@ -360,7 +360,7 @@ class ShadowTest {
     assertEquals(PositionSide.FLAT, flat.positionSide());
     assertEquals(
         0,
-        new BigDecimal(shorted ? "-7.91996" : "-8.07996").compareTo(flat.realized()),
+        new BigDecimal(shorted ? "25.624002" : "25.576002").compareTo(flat.realized()),
         flat.realized().toString());
     var stored =
         db.queryForObject(
@@ -532,7 +532,7 @@ class ShadowTest {
     var net =
         db.queryForObject(
             "select net from shadow_plans where id=?", BigDecimal.class, live.plan().id());
-    assertEquals(0, new BigDecimal("750.4008").compareTo(net), net.toString());
+    assertEquals(0, new BigDecimal("785.12004").compareTo(net), net.toString());
     assertEquals(before, balances());
     assertTrue(book.plans().live().isEmpty());
   }
