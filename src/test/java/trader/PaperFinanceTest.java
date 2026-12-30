@@ -23,6 +23,19 @@ class PaperFinanceTest {
     assertEquals(0, new BigDecimal(expected).compareTo(actual), actual.toString());
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void entryNetChangesSignAtExactRoundTripCost(boolean shorted) {
+    var quote = new BigDecimal(shorted ? "1.002001" : "0.998001");
+    var target = new BigDecimal(shorted ? "0.998001" : "1.002001");
+    var tick = new BigDecimal(shorted ? "-0.000000001" : "0.000000001");
+    var estimate = paper.estimateEntry(shorted, quote, target);
+    money("0", estimate.net());
+    money("0.004", estimate.fees().add(estimate.slippage()));
+    assertEquals(1, paper.estimateEntry(shorted, quote, target.add(tick)).net().signum());
+    assertEquals(-1, paper.estimateEntry(shorted, quote, target.subtract(tick)).net().signum());
+  }
+
   @Test
   void coveredShortCannotReinvestOrReverse() {
     mark(300);
