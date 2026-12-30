@@ -22,6 +22,7 @@ import trader.market.client.SberMarket;
 import trader.market.client.SberMarket.*;
 import trader.market.client.ShadowMarket;
 import trader.research.service.Backtester.*;
+import trader.shadow.model.TradingPlan;
 import trader.shadow.model.TradingPlan.*;
 import trader.shadow.repository.AgentMemory;
 import trader.shadow.scheduler.ShadowScheduler;
@@ -101,9 +102,19 @@ class ShadowTest {
 
   @Test
   void activePlanIsRecheckedBeforeTrigger() throws Exception {
-    book.propose(book.snapshot("PLAN"), agents);
-    // Simulate an active plan admitted before the cost check was introduced.
-    db.update("update shadow_plans set plan=jsonb_set(plan,'{decision,target}','301.01') where state='ACTIVE'");
+    // Reproduce admission by an older version without changing the persisted plan.
+    narrowTarget = true;
+    var snapshot = book.snapshot("PLAN");
+    var decision = agents.decide(snapshot, Map.of());
+    var plans = book.plans();
+    int hour = snapshot.captured().atZone(ZoneId.of("Europe/Moscow")).getHour();
+    var plan = new TradingPlan(UUID.randomUUID(), plans.nextVersion(), snapshot.id(), "SBER",
+        decision.proposal(hour), 0, 0, decision.reason(), "Стоп или цель", "Истечение срока",
+        snapshot.captured().plusSeconds(decision.seconds()), book.limits(), 1, book.paperMode(), decision);
+    assertTrue(plans.draft(plan, snapshot));
+    assertTrue(plans.advance(plan, State.DRAFT, State.REVIEW, null));
+    assertTrue(plans.advance(plan, State.REVIEW, State.APPROVED, new Review(Verdict.APPROVE, Reason.OK)));
+    assertTrue(plans.advance(plan, State.APPROVED, State.ACTIVE, null));
     var live = book.plans().live().orElseThrow();
     var at = live.activated().plusSeconds(1);
     quote(301, at);
@@ -694,7 +705,7 @@ class ShadowTest {
         new AiProvider.Reply(50, true, "{"),
         new AiProvider.Reply(100, true, """
             {"action":"OPEN_LONG","frame":"M1","low":299,"high":300,"seconds":180,
-             "stop":270,"target":300.01,"cancelAt":290,"reason":"Пробой","extra":true}
+             "stop":270,"target":303.01,"cancelAt":290,"reason":"Пробой","extra":true}
             """));
     var cfg = TestSettings.stock();
     var trader = new Agents(memory, beans.catalog(), new GigaChatQueue(provider, cfg, budgets),
