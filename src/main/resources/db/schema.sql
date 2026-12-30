@@ -218,3 +218,6 @@ create table model_failures (
   response_excerpt text,
   created_at timestamptz not null default clock_timestamp()
 );
+
+--changeset trader:16
+alter table orders add column experience_snapshot uuid, add column experience_started timestamptz;

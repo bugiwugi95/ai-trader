@@ -67,7 +67,8 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
         s.id(),
         role.name(),
         model.id,
-        role == AgentRole.RESEARCHER ? 3 : role == AgentRole.TRADER ? 7 : 5,
+        role == AgentRole.RESEARCHER ? ("EXPERIENCE".equals(s.event()) ? 4 : 3)
+            : role == AgentRole.TRADER ? 8 : 5,
         json(skills),
         json(s),
         s.generation(),
@@ -76,7 +77,9 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
 
   public void finish(Snapshot s, AgentRole role, Object value, String error) {
     String trust =
-        error != null ? "REJECTED" : role == AgentRole.RESEARCHER ? "HYPOTHESIS" : "INTERPRETATION";
+        error != null ? "REJECTED"
+            : role == AgentRole.RESEARCHER && !(value instanceof Experience)
+                ? "HYPOTHESIS" : "INTERPRETATION";
     if (db.update(
             """
         with owner as (select id from settings where id=1 for share)
@@ -190,6 +193,58 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
           and least(statement_timestamp(),?) order by at_time desc limit 6
         """,
         Timestamp.from(before));
+  }
+
+  public record Lessons(String losses, String successes, String mistakes, String advice) {
+    public Lessons {
+      for (String line : List.of(losses, successes, mistakes, advice))
+        if (line.length() > 140 || !line.matches(".*[А-Яа-яЁё].*")
+            || line.codePoints().anyMatch(Character::isISOControl))
+          throw new IllegalArgumentException();
+    }
+  }
+
+  public record Experience(int trades, int wins, int losses, java.math.BigDecimal net,
+                           int days, Lessons lessons) {}
+
+  // Claim complete pairs in one statement. A crashed worker leaves a short lease.
+  public List<Map<String, Object>> claimTrades(Snapshot s, String portfolio) {
+    return db.queryForList("""
+        with batch as (
+          select c.id, o.action as direction, o.at_time at time zone 'Europe/Moscow' as entry_msk,
+            round(extract(epoch from c.at_time-o.at_time)) as seconds,
+            t.quantity, t.price as entry, u.price as exit_price, t.commission+u.commission as fees,
+            c.realized as net, c.exit_reason, p.plan->'decision' as idea,
+            q.plan#>>'{decision,reason}' as exit_idea
+          from orders c join orders o on o.plan_id=c.position_plan and o.portfolio=c.portfolio
+          join trades t on t.order_id=o.id join trades u on u.order_id=c.id
+          join shadow_plans p on p.id=o.plan_id and p.snapshot=o.snapshot_id
+          left join shadow_plans q on q.id=c.plan_id and q.snapshot=c.snapshot_id
+          left join agent_memory a on a.snapshot=c.experience_snapshot and a.role='RESEARCHER'
+          where c.portfolio=? and o.strategy_version='MAX' and c.strategy_version='MAX'
+            and o.action in ('OPEN_LONG','OPEN_SHORT') and c.action='CLOSE'
+            and c.status='FILLED' and o.status='FILLED' and c.realized is not null
+            and o.at_time<=c.at_time and c.at_time<? and c.at_time>statement_timestamp()-interval '30 days'
+            and (c.experience_snapshot is null or (c.experience_started<now()-interval '30 minutes'
+                 and a.trust is distinct from 'INTERPRETATION'))
+          order by c.at_time,c.id limit 16 for update of c skip locked
+        ), claimed as (
+          update orders c set experience_snapshot=?,experience_started=clock_timestamp()
+          from batch b where c.id=b.id and (select count(*) from batch)>=10 returning c.id
+        )
+        select direction,entry_msk::text,seconds,quantity,entry,exit_price,fees,net,exit_reason,
+          idea->>'frame' as frame,idea->>'stop' as stop,idea->>'target' as target,
+          left(idea->>'reason',180) as rationale,left(exit_idea,180) as exit_idea
+        from batch join claimed using(id) order by entry_msk
+        """, portfolio, Timestamp.from(s.captured()), s.id());
+  }
+
+  public List<Experience> experience(Instant before) {
+    return db.query("""
+        select result from agent_memory where role='RESEARCHER' and prompt_version=4
+          and trust='INTERPRETATION' and available<? and expires>statement_timestamp()
+        order by started desc limit 2
+        """, (rs, i) -> read(rs.getString(1), Experience.class), Timestamp.from(before));
   }
 
   public void compact() {

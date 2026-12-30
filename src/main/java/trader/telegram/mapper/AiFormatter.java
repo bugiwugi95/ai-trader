@@ -181,7 +181,8 @@ public final class AiFormatter {
       case ANALYST -> label(r.path("opportunity").asText()) + " · " + label(r.path("frame").asText())
           + " · " + html(r.path("pattern").asText());
       case REVIEWER -> label(r.path("verdict").asText()) + " · " + label(r.path("reason").asText());
-      case RESEARCHER -> label(r.path("pattern").asText()) + " · " + strategy;
+      case RESEARCHER -> r.has("lessons") ? "Разбор сделок · /experience"
+          : label(r.path("pattern").asText()) + " · " + strategy;
     };
   }
 

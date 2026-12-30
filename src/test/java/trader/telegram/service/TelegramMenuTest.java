@@ -36,6 +36,8 @@ class TelegramMenuTest {
   @Test
   void allCommands() {
     assertTrue(reports.answer("/agents").contains("Shadow выключен"));
+    assertTrue(reports.answer("/experience").contains("10 новых"));
+    assertTrue(new TelegramNavigation().keyboard("/trades").toString().contains("/experience"));
     for (String cmd : TelegramNavigation.MENU) assertFalse(reports.answer(cmd).isBlank());
   }
 

@@ -193,6 +193,14 @@ public final class ShadowScheduler {
           researching,
           () -> {
             book.memory().compact();
+            if (book.paperMode()) {
+              try {
+                agents.reviewTrades(book.portfolio());
+              } catch (Exception failure) {
+                if (Thread.currentThread().isInterrupted()) return;
+                org.slf4j.LoggerFactory.getLogger(ShadowScheduler.class).warn("event=experience_failed");
+              }
+            }
             if (agents.resumeResearch()) return;
             var frame = SberMarket.Frame.values()[Math.floorMod(now.getEpochSecond() / 3600, 4)];
             Backtester.Dataset data;

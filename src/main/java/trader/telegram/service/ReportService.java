@@ -56,6 +56,7 @@ public record ReportService(
                 ? "\nОткрытые позиции не закрыты автоматически." : "");
         case "/portfolio", "/report" -> portfolioReports.portfolios(command.equals("/report"));
         case "/trades" -> portfolioReports.trades();
+        case "/experience" -> experience();
         case "/analysis" -> analysis();
         case "/models" -> roles(true);
         case "/agents" -> agents();
@@ -75,6 +76,23 @@ public record ReportService(
     } catch (DataAccessException e) {
       return "⚠️ База данных недоступна. Повторите запрос позже.";
     }
+  }
+
+  private String experience() {
+    var reports = memory.experience(Instant.now());
+    var out = new StringBuilder("📚 <b>Опыт Max · paper</b>\\nГипотезы Pro за 30 дней, новые сверху");
+    if (reports.isEmpty()) return out + "\\nПока нет выводов. Нужно от 10 новых закрытых сделок.";
+    for (var report : reports) {
+      var lessons = report.lessons();
+      out.append("\\n\\nСделок ").append(report.trades()).append(" · дней входа ").append(report.days())
+          .append(" · прибыльных ").append(report.wins()).append(" · убыточных ").append(report.losses())
+          .append(" · итог ").append(report.net().setScale(2, java.math.RoundingMode.HALF_UP)).append(" ₽")
+          .append("\\nПотери · ").append(html(lessons.losses()))
+          .append("\\nУспехи · ").append(html(lessons.successes()))
+          .append("\\nОшибки · ").append(html(lessons.mistakes()))
+          .append("\\nСовет · ").append(html(lessons.advice()));
+    }
+    return out.toString();
   }
 
   private String checkModels() {
