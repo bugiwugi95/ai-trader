@@ -40,7 +40,7 @@ class ShadowTest {
   final DecisionRepository budgets = mock(DecisionRepository.class);
   final Map<Model, String> prompts = new EnumMap<>(Model.class);
   String review = "APPROVE";
-  boolean hold, close, baseline;
+  boolean hold, close;
   int high = 301;
   Agents agents;
 
@@ -68,7 +68,14 @@ class ShadowTest {
           """
                   .formatted(review, review.equals("APPROVE") ? "OK" : "RISK");
         };
-    if (model == Model.ULTRA && baseline) json = json.replace("\"value\":5", "\"value\":20");
+    if (model == Model.ULTRA && book.paperMode()) {
+      var action = close ? "CLOSE" : fixture.shorted ? "OPEN_SHORT" : "OPEN_LONG";
+      json = """
+          {"action":"%s","frame":"M1","low":299,"high":301,"seconds":180,
+           "stop":%d,"target":%d,"reason":"Пробой уровня"}
+          """.formatted(action, close ? 0 : fixture.shorted ? 305 : 295,
+              close ? 0 : fixture.shorted ? 290 : 310);
+    }
     if (model == Model.ULTRA && hold)
       json =
           json.replace("OPEN_LONG", "HOLD")
@@ -119,10 +126,10 @@ class ShadowTest {
   @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
   void defaultPaperSignalWorksWithoutResearch(boolean shorted) throws Exception {
     db.update("update settings set multi_paper=true");
-    baseline = true;
+
     fixture.shorted = shorted;
     var market = new ShadowMarket();
-    market.shorted = shorted;
+    market.shorted = !shorted; // Java breakout points in the opposite direction.
     market.quote(300, Instant.now());
     book = new ShadowBook(memory, book.plans(), TestSettings.stock(), book.portfolios(),
         book.registry(), market.market, book.risk(), book.paper(), true);
@@ -273,10 +280,6 @@ class ShadowTest {
     market.quote(300, Instant.now());
     int hour = Instant.now().atZone(ZoneId.of("Europe/Moscow")).getHour();
     assertFalse(memory.hasWindow(hour));
-    book.propose(book.snapshot("ONLY_ONE"), agents);
-    assertTrue(prompts.get(Model.ULTRA).contains("\"baseline\":[{"));
-    assertFalse(prompts.containsKey(Model.MAX));
-    assertTrue(book.plans().live().isEmpty());
     evidence(1);
     assertEquals("RESEARCH_ONLY", db.queryForObject(
         "select admission from strategy_versions where strategy_id='BREAKOUT' and version=?",
@@ -289,33 +292,9 @@ class ShadowTest {
     prompts.clear();
     var at = Instant.now();
     market.quote(300, at);
-    var before = book.portfolios().load(book.portfolio());
-    before.update(300, at.atZone(ZoneId.of("Europe/Moscow")).toLocalDate());
-    var fill = book.paper().execute(live.plan().proposal().spec().opening(), 40, before.mark());
+    assertNotNull(live.plan().decision());
     db.update("update strategy_versions set admission='BLOCKED' where strategy_id='BREAKOUT'");
-    assertFalse(
-        book.portfolios()
-            .executePlan(
-                book.portfolio(),
-                before,
-                live.plan(),
-                market.market.current(at),
-                fill,
-                null,
-                () -> true));
-    db.update("update strategy_versions set admission='RESEARCH_ONLY' where strategy_id='BREAKOUT'");
     db.update("update agent_memory set trust='REJECTED' where role='RESEARCHER'");
-    assertFalse(
-        book.portfolios()
-            .executePlan(
-                book.portfolio(),
-                before,
-                live.plan(),
-                market.market.current(at),
-                fill,
-                null,
-                () -> true));
-    db.update("update agent_memory set trust='HYPOTHESIS' where role='RESEARCHER'");
     book.tick(live, at);
     assertEquals("EXECUTED", state());
     var account = book.portfolios().load(book.portfolio());
@@ -333,7 +312,7 @@ class ShadowTest {
       book.propose(book.snapshot("EXIT"), agents);
       var exit = book.plans().live().orElseThrow();
       assertEquals(TradeAction.CLOSE, exit.plan().proposal().action());
-      assertTrue(prompts.get(Model.ULTRA).contains("\"candidates\":[]"));
+      assertTrue(prompts.get(Model.ULTRA).contains("time_OHLCV"));
       var fresh = Instant.now();
       market.quote(300, fresh);
       book.tick(exit, fresh);

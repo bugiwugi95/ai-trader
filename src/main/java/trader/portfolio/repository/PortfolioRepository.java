@@ -296,7 +296,7 @@ public class PortfolioRepository {
             fill.qty(),
             plan.snapshot(),
             account.mark(),
-            p.spec().id() + "@" + p.spec().version(),
+            plan.decision() != null ? "ULTRA" : p.spec().id() + "@" + p.spec().version(),
             Timestamp.from(deadline),
             INSTANCE,
             protective ? null : plan.id(),
@@ -366,6 +366,7 @@ public class PortfolioRepository {
             account.cash(),
             id)
         || pending(id).isPresent()) return false;
+    if (plan.decision() != null) return plan.paper() && plan.decision().safe(plan.limits());
     return close || lockAdmission(plan);
   }
 

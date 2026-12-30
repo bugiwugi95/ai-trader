@@ -198,7 +198,7 @@ public final class AiFormatter {
     };
     return "Последний план · " + (p.paper() ? "Paper" : "Shadow") + " · " + state
         + (s.current() ? "" : " · архив")
-        + "\n" + label(p.proposal().action().name()) + " · " + label(p.proposal().spec().id().name())
+        + "\n" + label(p.proposal().action().name()) + " · " + (p.decision() == null ? label(p.proposal().spec().id().name()) : "ИИ")
         + " · до " + date(p.expires())
         + (Instant.now().isBefore(p.expires()) ? "" : " (срок прошёл)")
         + (s.reason() == null || "PAPER".equals(s.reason()) ? "" : "\nПричина — " + label(s.reason()));

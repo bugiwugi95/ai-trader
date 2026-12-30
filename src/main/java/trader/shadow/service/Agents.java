@@ -75,7 +75,7 @@ public record Agents(
         AgentRole.OBSERVER,
         Observation.class,
         """
-        Сравни с предыдущим наблюдением. regime: TREND, RANGE, EXPANSION или UNKNOWN.
+        Изучи динамику OHLCV, свечные паттерны, тренды, уровни, индикаторы и новости. Сравни с предыдущим наблюдением. regime: TREND, RANGE, EXPANSION или UNKNOWN.
         opportunity: OPEN_LONG, OPEN_SHORT, HOLD или CLOSE. change: NEW, STABLE, STRONGER, WEAKER или REVERSAL.
         reconsider: true или false. При нехватке данных UNKNOWN и HOLD. Пример формата:
         {"regime":"UNKNOWN","opportunity":"HOLD","change":"STABLE","reconsider":false}
@@ -84,6 +84,18 @@ public record Agents(
         null,
         "market-analysis",
         "market-regime");
+  }
+
+  Decision decide(Snapshot s, Object context) throws Exception {
+    return ask(s, Model.ULTRA, AgentRole.TRADER, Decision.class, """
+        Самостоятельно оцени свечи, уровни, тренд и новости. Lite и исследования лишь справка.
+        Без позиции OPEN_LONG или обеспеченный OPEN_SHORT, с позицией только CLOSE. При сомнении HOLD.
+        frame из frames, low..high диапазон исполнения, seconds 30..3600. Отмена при касании
+        stop или target до входа либо по сроку. Цены положительные до 9 знаков, учитывай
+        обе комиссии и проскальзывание, stopLoss и takeProfit — предельные доли для всего диапазона.
+        Для HOLD и CLOSE stop=target=0. reason по-русски до 180 символов, обоснуй движение.
+        {"frame":"M1","action":"HOLD","low":300,"high":300,"seconds":180,"stop":0,"target":0,"reason":"Цена у сопротивления, пробой не подтверждён"}
+        """, context, null, "session-planning");
   }
 
   Proposal plan(Snapshot s, Object context) throws Exception {
@@ -109,6 +121,13 @@ public record Agents(
   }
 
   Review review(Snapshot s, TradingPlan plan, Object evidence) throws Exception {
+    if (plan.decision() != null)
+      return ask(s, Model.MAX, AgentRole.REVIEWER, Review.class, """
+          Независимо проверь обоснование Ultra по свежим свечам и новостям, позицию, диапазон,
+          стоп, цель, срок и риск после расходов. Исследования необязательны. APPROVE только с OK,
+          VETO или UNCERTAIN с DATA, RISK, EDGE или CONFLICT. При сомнениях:
+          {"verdict":"UNCERTAIN","reason":"DATA"}
+          """, Map.of("plan", plan), null, "risk-management");
     return ask(
         s,
         Model.MAX,
@@ -232,7 +251,7 @@ public record Agents(
         .append("Ответ: один JSON-объект без Markdown. Все поля обязательны, без лишних. Ключи и строки в двойных кавычках, числа без кавычек.\n")
         .append(task)
         .append("\nDATA=")
-        .append(memory.json(dataset == null ? Map.of("snapshot", s, "context", context, "news", news.current(s.captured())) : context));
+        .append(memory.json(dataset == null ? Map.of("snapshot", s, "time_OHLCV", market.candles(s.market()), "context", context, "news", news.current(s.captured())) : context));
     boolean pro = model == Model.PRO;
     var until = s.captured().plusSeconds(pro ? 90 : 55);
     if (!pro && s.market().quote().at().plusSeconds(60).isBefore(until))
