@@ -81,10 +81,24 @@ public record SberHistory(
       // One bounded repair per gap, never interpolate a missing candle.
       int repairs = 0;
       for (var gap : gaps(bars.keySet(), frame).entrySet()) {
-        if (++repairs > 5) throw new IOException("HISTORY_GAP");
+        if (++repairs > 5) break;
         fetch(frame, gap.getKey(), gap.getValue(), bars);
       }
-      if (!gaps(bars.keySet(), frame).isEmpty()) throw new IOException("HISTORY_GAP");
+      // Never join across an unresolved intraday gap. Prefer the newer run on a tie.
+      var holes = gaps(bars.keySet(), frame);
+      if (!holes.isEmpty()) {
+        var all = List.copyOf(bars.values());
+        int start = 0;
+        List<Candle> best = List.of();
+        for (int i = 1; i <= all.size(); i++) {
+          if (i == all.size() || holes.containsKey(all.get(i - 1).start().plusSeconds(frame.seconds()))) {
+            if (i - start >= best.size()) best = all.subList(start, i);
+            start = i;
+          }
+        }
+        if (best.size() < 160) throw new IOException("HISTORY_GAP");
+        return new Dataset("TINVEST:SBER", frame, best.subList(Math.max(0, best.size() - 5000), best.size()));
+      }
       while (bars.size() > 5000) bars.pollFirstEntry();
       if (bars.size() < 160) throw new IOException("HISTORY_SHORT");
       return new Dataset("TINVEST:SBER", frame, List.copyOf(bars.values()));

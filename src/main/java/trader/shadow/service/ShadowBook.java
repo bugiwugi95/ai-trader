@@ -51,6 +51,27 @@ public record ShadowBook(
     return new Snapshot(UUID.randomUUID(), now, generation, event, view, p);
   }
 
+  public Snapshot researchSnapshot() {
+    return new Snapshot(UUID.randomUUID(), Instant.now(), memory.generation(), "HOURLY", null, null);
+  }
+
+  private record Baseline(Spec spec, SberMarket.Frame frame, String entry, String exit) {}
+
+  private List<Baseline> baselines(Snapshot s) {
+    var regime = memory.observation().map(Observation::regime).orElse(Regime.UNKNOWN);
+    var result = new ArrayList<Baseline>();
+    for (var d : StrategyRegistry.VERSIONS) {
+      if (d.id() == Id.NO_TRADE || d.status() == Status.BLOCKED || !d.regimes().contains(regime))
+        continue;
+      var spec = new Spec(d.id(), d.version(), d.defaultValue());
+      if (!registry.available(spec)) continue;
+      for (var frame : s.market().frames().keySet())
+        if (spec.paperBaseline(frame) && market.signal(frame, spec, s.captured()) == spec.opening())
+          result.add(new Baseline(spec, frame, d.entry(), d.exit()));
+    }
+    return result;
+  }
+
   Limits limits() {
     return new Limits(
         settings.position(),
@@ -90,6 +111,12 @@ public record ShadowBook(
   }
 
   private boolean admitted(Snapshot s, TradingPlan plan) {
+    if (paperMode && plan.evidenceId() == 0 && plan.confirmationId() == 0) {
+      var p = plan.proposal();
+      var d = StrategyRegistry.definition(p.spec().id(), p.spec().version());
+      return p.spec().paperBaseline(p.frame())
+          && memory.observation().map(o -> d.regimes().contains(o.regime())).orElse(false);
+    }
     var tests = candidates(s, plan).stream().filter(e -> matches(e, plan.proposal())).toList();
     return tests.stream()
         .anyMatch(
@@ -148,11 +175,14 @@ public record ShadowBook(
               });
     }
     // No admissible entry and no position to close. Protection runs independently.
-    if (tests.isEmpty() && flat) return;
+    var base = flat && paperMode ? baselines(s) : List.<Baseline>of();
+    if (tests.isEmpty() && base.isEmpty() && flat) return;
     var proposal =
         agents.plan(
             s,
             Map.of(
+                "baseline",
+                base,
                 "candidates",
                 tests,
                 "fallback",
@@ -172,6 +202,8 @@ public record ShadowBook(
     // HOLD is already recorded in agent_memory. It has no executable plan to review.
     if (proposal.action() == TradeAction.HOLD) return;
     var spec = proposal.spec();
+    if (flat && base.stream().noneMatch(b -> b.spec().equals(spec) && b.frame() == proposal.frame())
+        && tests.stream().noneMatch(e -> matches(e, proposal))) return;
     var d = StrategyRegistry.definition(spec.id(), spec.version());
     long version = plans.nextVersion();
     var matches = tests.stream().filter(e -> matches(e, proposal)).toList();

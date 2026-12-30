@@ -40,6 +40,10 @@ class SberHistoryTest {
     var data = history.load(end, SberMarket.Frame.M1);
     assertEquals(180, data.bars().size());
     assertEquals("TINVEST:SBER", data.source());
+    candles.remove(5);
+    var continuous = history.load(end, SberMarket.Frame.M1);
+    assertEquals(174, continuous.bars().size());
+    assertEquals(Instant.ofEpochSecond(360), continuous.bars().getFirst().start());
     candles.remove(42);
     assertEquals("HISTORY_GAP", assertThrows(java.io.IOException.class,
         () -> history.load(end, SberMarket.Frame.M1)).getMessage());

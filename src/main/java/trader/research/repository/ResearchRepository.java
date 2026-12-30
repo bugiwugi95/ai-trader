@@ -50,8 +50,14 @@ public class ResearchRepository {
 
   public void checkResearch(List<StrategyRegistry.Spec> specs) {
     for (var spec : specs) {
-      var d = StrategyRegistry.definition(spec.id(), spec.version());
-      if (!db.queryForObject(
+      if (!available(spec))
+        throw new IllegalStateException("Версия заблокирована или определение изменилось");
+    }
+  }
+
+  public boolean available(StrategyRegistry.Spec spec) {
+    var d = StrategyRegistry.definition(spec.id(), spec.version());
+    return db.queryForObject(
           """
           select exists(select 1 from strategy_versions where strategy_id=? and version=?
             and admission <> 'BLOCKED' and definition @> ?::jsonb and definition <@ ?::jsonb)
@@ -60,9 +66,7 @@ public class ResearchRepository {
           spec.id().name(),
           spec.version(),
           json(d),
-          json(d)))
-        throw new IllegalStateException("Версия заблокирована или определение изменилось");
-    }
+          json(d));
   }
 
   private static String digest(String value) {
