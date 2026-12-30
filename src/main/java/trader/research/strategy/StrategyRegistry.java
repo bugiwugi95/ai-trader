@@ -155,6 +155,13 @@ public final class StrategyRegistry {
               "Смена режима"));
 
   public record Spec(Id id, int version, int value) {
+    public boolean paperBaseline(Frame frame) {
+      var d = definition(id, version);
+      return id != Id.NO_TRADE && d.status != Status.BLOCKED && value == d.defaultValue
+          && d.frames.contains(frame) && d.directions.contains(
+              version == 1 ? PositionSide.LONG : PositionSide.SHORT);
+    }
+
     public boolean shorted() {
       return definition(id, version).directions.contains(PositionSide.SHORT);
     }

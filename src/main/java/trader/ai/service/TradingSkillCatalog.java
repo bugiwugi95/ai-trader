@@ -37,7 +37,7 @@ public final class TradingSkillCatalog {
   public int version(String id) {
     return switch (id) {
       case "risk-management" -> 2;
-      case "strategy-selection" -> 3;
+      case "strategy-selection" -> 4;
       default -> 1;
     };
   }

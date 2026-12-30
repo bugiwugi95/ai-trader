@@ -221,10 +221,7 @@ public record ReportService(
     if (!enabled()) return text + "\nИсполнение остановлено.";
     if (market.freshQuote(Instant.now()).isEmpty()) return text + price();
     if (memory.observation().isEmpty()) return text + "\nНет свежего наблюдения для нового плана.";
-    if (portfolios.load(properties.id(Market.STOCK, Mode.MULTI_AGENT)).qty().signum() == 0
-        && !memory.hasWindow(ZonedDateTime.now(ZoneId.of("Europe/Moscow")).getHour()))
-      return text + "\nНет допуска на текущий час МСК. Java проверяет два независимых периода с прибылью в этот час.";
-    return text + "\nPaper · нужны подтверждения исследований, одобрение и проверка риска Java.";
+    return text + "\nPaper · базовые параметры доступны без исследований Pro. Нужны сигнал, одобрение Max и проверка риска Java.";
   }
 
   private String settings() {

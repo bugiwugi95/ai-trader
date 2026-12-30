@@ -29,6 +29,8 @@ public final class ShadowScheduler {
       planning = new AtomicBoolean(),
       researching = new AtomicBoolean();
   private long generation = Long.MIN_VALUE;
+  private final AtomicBoolean fetching = new AtomicBoolean();
+  private Instant nextNews = Instant.EPOCH;
   private Instant lastPlan = Instant.EPOCH;
   private Instant nextObservation = Instant.EPOCH;
   private Instant control = Instant.EPOCH, nextPlan = Instant.EPOCH, nextResearch = Instant.EPOCH;
@@ -96,6 +98,13 @@ public final class ShadowScheduler {
       extremes.set(null);
       return;
     }
+    if (running) {
+      scheduleResearch(now);
+      if (!now.isBefore(nextNews)) {
+        nextNews = now.plusSeconds(600);
+        launch(fetching, agents.news()::refresh);
+      }
+    }
     // Separate ticks arriving during I/O. Restore the batch on any failed protection attempt.
     var range = extremes.getAndSet(null);
     boolean processed = false;
@@ -135,7 +144,6 @@ public final class ShadowScheduler {
     }
     schedulePlan(now, change, live);
     scheduleObservation(now);
-    scheduleResearch(now);
   }
 
   private void schedulePlan(Instant now, boolean change, java.util.Optional<Live> live) {
@@ -144,9 +152,7 @@ public final class ShadowScheduler {
     if (!now.isBefore(nextPlan)
         && live.isEmpty()
         && book.portfolios().load(book.portfolio()).qty().signum() == 0) {
-      int hour = now.atZone(ZoneId.of("Europe/Moscow")).getHour();
       if (book.memory().observation().isEmpty()) nextPlan = now.plusSeconds(5);
-      else if (book.paperMode() && !book.memory().hasWindow(hour)) nextPlan = now.plusSeconds(30);
     }
     if (!now.isBefore(nextPlan)
         && !planning.get()
@@ -187,7 +193,7 @@ public final class ShadowScheduler {
             try {
               data = book.paperMode() ? history.researchWindow(now, frame) : history.load(now, frame);
             } catch (java.io.IOException | IllegalArgumentException unavailable) {
-              var s = book.snapshot("HOURLY");
+              var s = book.researchSnapshot();
               book.memory()
                   .begin(
                       s,
@@ -205,7 +211,7 @@ public final class ShadowScheduler {
             org.slf4j.LoggerFactory.getLogger(ShadowScheduler.class).info(
                 "event=history_ready frame={} bars={} official={}",
                 data.frame(), data.bars().size(), "TINVEST:SBER".equals(data.source()));
-            agents.research(book.snapshot("HOURLY"), data);
+            agents.research(book.researchSnapshot(), data);
           });
     }
   }

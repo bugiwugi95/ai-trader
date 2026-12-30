@@ -40,7 +40,7 @@ class ShadowTest {
   final DecisionRepository budgets = mock(DecisionRepository.class);
   final Map<Model, String> prompts = new EnumMap<>(Model.class);
   String review = "APPROVE";
-  boolean hold, close;
+  boolean hold, close, baseline;
   int high = 301;
   Agents agents;
 
@@ -68,6 +68,7 @@ class ShadowTest {
           """
                   .formatted(review, review.equals("APPROVE") ? "OK" : "RISK");
         };
+    if (model == Model.ULTRA && baseline) json = json.replace("\"value\":5", "\"value\":20");
     if (model == Model.ULTRA && hold)
       json =
           json.replace("OPEN_LONG", "HOLD")
@@ -115,6 +116,45 @@ class ShadowTest {
   }
 
   @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void defaultPaperSignalWorksWithoutResearch(boolean shorted) throws Exception {
+    db.update("update settings set multi_paper=true");
+    baseline = true;
+    fixture.shorted = shorted;
+    var market = new ShadowMarket();
+    market.shorted = shorted;
+    market.quote(300, Instant.now());
+    book = new ShadowBook(memory, book.plans(), TestSettings.stock(), book.portfolios(),
+        book.registry(), market.market, book.risk(), book.paper(), true);
+    book.portfolios().init(book.portfolio(), 100000, Mode.MULTI_AGENT);
+    agents = new Agents(memory, agents.catalog(), agents.queue(), agents.settings(), budgets,
+        agents.tools(), market.market);
+    agents.observe(book.snapshot("CONTROL"));
+    book.propose(book.snapshot("PLAN"), agents);
+    var live = book.plans().live().orElseThrow();
+    assertEquals(0, live.plan().evidenceId());
+    assertEquals(Set.of(Model.LITE, Model.ULTRA, Model.MAX), prompts.keySet());
+    var now = Instant.now();
+    market.quote(300, now);
+    book.tick(live, now);
+    assertEquals(shorted ? PositionSide.SHORT : PositionSide.LONG,
+        book.portfolios().load(book.portfolio()).positionSide());
+  }
+
+  @Test
+  void rssRequiresRelevantDatedItemsAndRejectsDoctype() throws Exception {
+    String feed = """
+        <rss><channel><item><title>Сбер</title><pubDate>Mon, 16 Mar 2026 10:00:00 GMT</pubDate></item>
+        <item><title>Сбер</title></item>
+        <item><title>Спорт</title><pubDate>Mon, 16 Mar 2026 10:00:00 GMT</pubDate></item></channel></rss>
+        """;
+    assertEquals(List.of(new MarketNews.Item("test", Instant.parse("2026-03-16T10:00:00Z"), "Сбер")),
+        MarketNews.parse("test", feed.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    assertThrows(org.xml.sax.SAXException.class,
+        () -> MarketNews.parse("test", "<!DOCTYPE rss><rss/>".getBytes()));
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.CsvSource({
       "JSON_PARSE,ошибка разбора JSON",
       "INVALID_FIELDS,не прошли проверку",
@@ -154,7 +194,7 @@ class ShadowTest {
   }
 
   private void evidence(int day) throws Exception {
-    var s = book.snapshot("HOURLY");
+    var s = book.researchSnapshot();
     // Align the first out-of-sample trade with the current MSK hour on separate past days.
     var start = s.captured().truncatedTo(java.time.temporal.ChronoUnit.HOURS)
         .minus(Duration.ofDays(10 - day)).minusSeconds(144 * 60L);
@@ -234,7 +274,8 @@ class ShadowTest {
     int hour = Instant.now().atZone(ZoneId.of("Europe/Moscow")).getHour();
     assertFalse(memory.hasWindow(hour));
     book.propose(book.snapshot("ONLY_ONE"), agents);
-    assertFalse(prompts.containsKey(Model.ULTRA));
+    assertTrue(prompts.get(Model.ULTRA).contains("\"baseline\":[{"));
+    assertFalse(prompts.containsKey(Model.MAX));
     assertTrue(book.plans().live().isEmpty());
     evidence(1);
     assertEquals("RESEARCH_ONLY", db.queryForObject(
@@ -379,7 +420,7 @@ class ShadowTest {
         bars.add(new Candle(Instant.ofEpochSecond(i * 60L), price, price, price, price, 100));
       }
       quote(300, Instant.now());
-      var s = book.snapshot("HOURLY");
+      var s = book.researchSnapshot();
       agents.research(s, new Dataset(source, Frame.M1, bars));
       assertTrue(memory.evidence().isEmpty());
       assertEquals("UNREVIEWED", db.queryForObject("""

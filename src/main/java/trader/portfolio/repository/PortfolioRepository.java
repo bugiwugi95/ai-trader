@@ -378,6 +378,8 @@ public class PortfolioRepository {
         Boolean.class,
         p.spec().id().name(),
         p.spec().version())) return false;
+    if (plan.evidenceId() == 0 && plan.confirmationId() == 0)
+      return plan.paper() && p.spec().paperBaseline(p.frame()) && p.action() == p.spec().action();
     return db.queryForList(
                 """
         select b.id from backtest_results b join research_hypotheses h on h.id=b.hypothesis_id
