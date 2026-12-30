@@ -53,7 +53,7 @@ class ShadowTest {
           {"regime":"EXPANSION","opportunity":"OPEN_LONG","change":"NEW","reconsider":false}
           """;
           case PRO -> prompt.contains("новые закрытые") ? """
-              {"losses":"Расходы","successes":"Нет","mistakes":"Нет","advice":["Проверяй объём","проверяй объём."]}
+              {"losses":"Расходы","successes":"Нет","mistakes":"Повторный вход без объёма","advice":["Проверяй объём","проверяй объём."]}
               """ :
               """
           {"pattern":"FAILED_BREAKOUT","spec":{"id":"BREAKOUT","version":1,"value":5},"alternative":10}
@@ -91,7 +91,8 @@ class ShadowTest {
     agents.reviewTrades(book.portfolio());
     assertFalse(prompts.containsKey(Model.PRO));
     assertTrue(memory.pendingResearch().isEmpty());
-    assertTrue(result.lessons().advice().isEmpty());
+    assertEquals(List.of("Проверяй объём"), result.lessons().advice());
+    assertEquals("Повторный вход без объёма", result.lessons().mistakes());
     assertThrows(java.io.IOException.class, () -> Agents.parse(
         memory.json(result.lessons()).replace("Расходы", ""), AgentMemory.Lessons.class));
 

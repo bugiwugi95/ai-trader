@@ -198,13 +198,12 @@ public record Agents(
         if (prior.firstEntryDay().compareTo(first) < 0) first = prior.firstEntryDay();
         if (prior.lastEntryDay().compareTo(last) > 0) last = prior.lastEntryDay();
       }
-      boolean multipleDays = !first.equals(last);
       String weak = "Недостаточно данных";
       return new Experience(revision, total, won, lost, pnl, first, last, new Lessons(
           lost >= 3 ? lessons.losses() : weak,
           won >= 3 ? lessons.successes() : weak,
-          multipleDays && lost >= 3 ? lessons.mistakes() : weak,
-          multipleDays ? lessons.advice() : List.of()));
+          lost >= 3 ? lessons.mistakes() : weak,
+          lessons.advice()));
     }
   }
 
@@ -230,8 +229,10 @@ public record Agents(
         пересмотри или убери опровергнутые. Не считай прошлые выводы новыми наблюдениями.
         Сопоставь идеи входа и выхода с исполнением. Укажи возможные причины потерь,
         удачные решения, повторные ошибки и условный совет. Сверь с previous, отметь противоречия.
-        Это гипотезы. Указывай число примеров. Не обобщай по одному дню или менее трём случаям,
-        при слабых данных пиши «Недостаточно данных». Не придумывай отсутствующие метрики.
+        Это гипотезы. Указывай число примеров. Для совета или повторной ошибки нужны минимум три
+        сопоставимых наблюдения с устойчивым результатом, даже если все сделки за один день.
+        Проверь влияние выбросов и противоречащие примеры.
+        При слабых данных пиши «Недостаточно данных». Не придумывай отсутствующие метрики.
         advice — до четырёх важных условных рекомендаций, объедини близкие по смыслу.
         При нехватке оснований верни пустой массив. Каждая строка по-русски до 140 символов. Формат:
         {"losses":"...","successes":"...","mistakes":"...","advice":["..."]}
