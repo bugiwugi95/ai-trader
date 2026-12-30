@@ -9,7 +9,6 @@ import trader.config.TradingProperties.*;
 import trader.market.client.SberMarket;
 import trader.market.service.SberHistory;
 import trader.research.service.Backtester;
-import trader.shadow.dto.AgentResponse.*;
 import trader.shadow.model.TradingPlan.State;
 import trader.shadow.repository.ShadowPlanRepository.Live;
 import trader.shadow.service.Agents;
@@ -26,12 +25,15 @@ public final class ShadowScheduler {
   private final AtomicReference<ShadowBook.Extremes> extremes = new AtomicReference<>();
   private final AtomicBoolean revise = new AtomicBoolean();
   private final AtomicBoolean observing = new AtomicBoolean(),
+      analyzing = new AtomicBoolean(),
       planning = new AtomicBoolean(),
       researching = new AtomicBoolean();
   private long generation = Long.MIN_VALUE;
   private final AtomicBoolean fetching = new AtomicBoolean();
+  private Instant nextDataLog = Instant.EPOCH;
   private Instant nextNews = Instant.EPOCH;
   private Instant lastPlan = Instant.EPOCH;
+  private Instant nextAnalysis = Instant.EPOCH;
   private Instant nextObservation = Instant.EPOCH;
   private Instant control = Instant.EPOCH, nextPlan = Instant.EPOCH, nextResearch = Instant.EPOCH;
 
@@ -115,17 +117,18 @@ public final class ShadowScheduler {
     boolean change;
     java.util.Optional<Live> live;
     try {
-      if (book.protect(now, range)) revise.set(true);
+      boolean protectedExit = book.protect(now, range);
       if (!running) {
         processed = true;
         return;
       }
       live = book.plans().live();
-      change = revise.getAndSet(false);
+      change = revise.getAndSet(false) || protectedExit;
       if (live.isPresent()) {
         var row = live.get();
         try {
-          if (change && row.state() != State.TRIGGERED)
+          // Market signals can bring the next decision forward. Data gaps are checked in tick.
+          if (protectedExit && row.state() != State.TRIGGERED)
             book.plans().end(row.plan(), State.INVALIDATED, "RECONSIDER");
           else book.tick(row, now, range);
         } catch (RuntimeException unavailable) {
@@ -144,20 +147,23 @@ public final class ShadowScheduler {
     try {
       book.market().view(now);
     } catch (IllegalStateException unavailable) {
+      if (!now.isBefore(nextDataLog)) {
+        nextDataLog = now.plusSeconds(180);
+        org.slf4j.LoggerFactory.getLogger(getClass()).info(
+            "event=max_skipped reason=MARKET_OR_FRAMES_UNAVAILABLE");
+      }
       return;
     }
     schedulePlan(now, change, live);
+    if (!now.isBefore(nextAnalysis) && !analyzing.get()) {
+      nextAnalysis = now.plusSeconds(180);
+      launch(analyzing, () -> agents.analyze(book.snapshot("CHART")));
+    }
     scheduleObservation(now);
   }
 
   private void schedulePlan(Instant now, boolean change, java.util.Optional<Live> live) {
     if (change) nextPlan = lastPlan.plusSeconds(60);
-    // Check entry windows only when planning is due. Protection already ran above.
-    if (!now.isBefore(nextPlan)
-        && live.isEmpty()
-        && book.portfolios().load(book.portfolio()).qty().signum() == 0) {
-      if (book.memory().observation().isEmpty()) nextPlan = now.plusSeconds(5);
-    }
     if (!now.isBefore(nextPlan)
         && !planning.get()
         && (live.isEmpty() || book.plans().live().isEmpty())) {
@@ -176,11 +182,7 @@ public final class ShadowScheduler {
       control = now.plusSeconds(300);
       launch(
           observing,
-          () -> {
-            var observation = agents.observe(book.snapshot(trigger == null ? "CONTROL" : trigger));
-            if (observation.reconsider() || observation.change() == Change.REVERSAL)
-              revise.set(true);
-          });
+          () -> agents.observe(book.snapshot(trigger == null ? "CONTROL" : trigger)));
     }
   }
 

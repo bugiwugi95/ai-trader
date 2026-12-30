@@ -17,7 +17,6 @@ import trader.research.service.Backtester;
 import trader.research.service.ResearchTools;
 import trader.research.strategy.StrategyRegistry.*;
 import trader.shadow.dto.AgentResponse.*;
-import trader.shadow.model.TradingPlan;
 import trader.shadow.model.TradingPlan.*;
 import trader.shadow.repository.AgentMemory;
 import trader.shadow.repository.AgentMemory.Snapshot;
@@ -87,25 +86,30 @@ public record Agents(
   }
 
   Decision decide(Snapshot s, Object context) throws Exception {
-    return ask(s, Model.ULTRA, AgentRole.TRADER, Decision.class, """
-        Самостоятельно оцени свечи, уровни, тренд и новости. Lite и исследования лишь справка.
-        Без позиции OPEN_LONG или обеспеченный OPEN_SHORT, с позицией только CLOSE. При сомнении HOLD.
+    return ask(s, Model.MAX, AgentRole.TRADER, Decision.class, """
+        Ты главный трейдер SBER. Ищи прибыль после расходов в обоих направлениях. Сам оцени свечи, уровни, импульс и риск.
+        Lite, Ultra и Pro — необязательные справки. Их отсутствие или несогласие не препятствует сделке.
+        При обоснованном преимуществе принимай ограниченный риск без ожидания идеального сигнала. Квоты сделок нет.
+        Без позиции выбирай OPEN_LONG или обеспеченный OPEN_SHORT. С позицией выбирай CLOSE при исчерпании идеи или для фиксации прибыли.
+        HOLD допустим в обоих случаях. Укажи конкретную причину ожидания или удержания.
+        Задай исполнимый диапазон входа или выхода. Для исполнения сейчас включи текущую цену и запас на движение следующей котировки.
         frame из frames, low..high диапазон исполнения, seconds 30..3600. Выбери цену отмены cancelAt:
         LONG stop<=cancelAt<low, SHORT high<cancelAt<=stop. До входа касание цели тоже отменяет план. Цены положительные до 9 знаков, учитывай
         обе комиссии и проскальзывание, stopLoss и takeProfit — предельные доли для всего диапазона.
         Для HOLD и CLOSE stop=target=cancelAt=0. reason по-русски до 180 символов, обоснуй движение.
+        Направление и цены примера условны. Выбери действие только по данным.
         Пример формата:
-        {"frame":"M1","action":"HOLD","low":300,"high":300,"seconds":180,"stop":0,"target":0,"cancelAt":0,"reason":"Цена у сопротивления, пробой не подтверждён"}
-        """, context, null, "session-planning");
+        {"frame":"M1","action":"OPEN_LONG","low":300,"high":300.1,"seconds":180,"stop":298,"target":303,"cancelAt":299,"reason":"Пробой с ростом объёма"}
+        """, context, null, "risk-management");
   }
 
-  Review review(Snapshot s, TradingPlan plan) throws Exception {
-    return ask(s, Model.MAX, AgentRole.REVIEWER, Review.class, """
-          Указания о версиях стратегий не применяются. Независимо проверь обоснование Ultra по свежим свечам и новостям, позицию, диапазон,
-          стоп, цель, срок и риск после расходов. Исследования необязательны. APPROVE только с OK,
-          VETO или UNCERTAIN с DATA, RISK, EDGE или CONFLICT. При сомнениях UNCERTAIN. Пример формата:
-          {"verdict":"UNCERTAIN","reason":"DATA"}
-          """, Map.of("plan", plan), null, "risk-management");
+  public Analysis analyze(Snapshot s) throws Exception {
+    return ask(s, Model.ULTRA, AgentRole.ANALYST, Analysis.class, """
+        Анализируй графики OHLCV, уровни, объёмы и паттерны. Выдели торговую возможность и условие её отмены.
+        frame из frames, opportunity одно из OPEN_LONG, OPEN_SHORT, CLOSE, HOLD. pattern по-русски до 120 символов.
+        Пример формата:
+        {"frame":"M5","opportunity":"OPEN_SHORT","pattern":"Ложный пробой, отмена при возврате выше сопротивления"}
+        """, Map.of(), null, "market-analysis");
   }
 
   public void research(Snapshot s, Backtester.Dataset data) throws Exception {
@@ -241,10 +245,6 @@ public record Agents(
             pro ? Purpose.RESEARCH : Purpose.TRADING,
             s.id());
     memory.begin(s, role, model, skills, s.captured().plusSeconds(pro ? 86400 * 30 : 300));
-    if (context instanceof Map<?, ?> inputs && inputs.get("plan") instanceof TradingPlan plan) {
-      memory.linkPlan(plan.snapshot(), s.id());
-      if (plan.expires().isBefore(until)) until = plan.expires();
-    }
     Long decision = null;
     String stage = "freshness";
     int chars = 0;
@@ -265,6 +265,8 @@ public record Agents(
       }
       stage = "contract";
       var value = parse(text, type);
+      if (value instanceof Analysis analysis && !s.market().frames().containsKey(analysis.frame()))
+        throw new IllegalArgumentException("FRAME");
       stage = "persist";
       if (pro) memory.linkDataset(tools.storeDataset(dataset), s.id());
       decisions.complete(decision, role.name(), memory.json(value));
@@ -284,7 +286,7 @@ public record Agents(
           && cause.getCause() instanceof IllegalArgumentException invalid) {
         String rule = String.valueOf(invalid.getMessage());
         if (Set.of("TIME_WINDOW", "ACTION_SPEC", "PRICE_RANGE", "PRICE_SCALE",
-            "VERDICT_REASON", "HYPOTHESIS").contains(rule)) detail += "." + rule;
+            "LEVELS", "REASON", "PATTERN", "FRAME", "HYPOTHESIS").contains(rule)) detail += "." + rule;
       }
       org.slf4j.LoggerFactory.getLogger(Agents.class).warn(
           "event=agent_rejected role={} model={} snapshot={} stage={} reason={} detail={} shape={} chars={} offset={} age_ms={}",

@@ -42,6 +42,7 @@ public record ShadowBook(
     }
   }
 
+  private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(ShadowBook.class);
   private static final ZoneId MSK = ZoneId.of("Europe/Moscow");
 
   public String portfolio() {
@@ -97,23 +98,42 @@ public record ShadowBook(
   public void propose(Snapshot s, Agents agents) throws Exception {
     boolean flat = s.portfolio().qty().signum() == 0;
     int hour = s.captured().atZone(MSK).getHour();
-    if (portfolios.pending(portfolio()).isPresent() || flat && !risk.limit(s.portfolio()).isEmpty()) return;
-    var lite = memory.observation();
-    if (flat && lite.isEmpty()) return;
-    var d = agents.decide(s, Map.of("limits", limits(), "lite", lite.stream().toList(),
+    String block = portfolios.pending(portfolio()).isPresent() ? "PENDING" : flat ? risk.limit(s.portfolio()) : "";
+    if (!block.isEmpty()) {
+      LOG.info("event=max_skipped snapshot={} reason={}", s.id(), block);
+      return;
+    }
+    var d = agents.decide(s, Map.of("limits", limits(),
+        "lite", advice(AgentRole.OBSERVER, trader.shadow.dto.AgentResponse.Observation.class),
+        "ultra", advice(AgentRole.ANALYST, trader.shadow.dto.AgentResponse.Analysis.class),
         "research", research(s), "open", flat ? List.of() : List.of(plans.opening(s.portfolio().positionPlan()))));
+    LOG.info("event=max_decision snapshot={} action={} frame={} range={}..{} stop={} target={} cancel={} ttl={} reason={}",
+        s.id(), d.action(), d.frame(), d.low(), d.high(), d.stop(), d.target(), d.cancelAt(), d.seconds(),
+        d.reason().replaceAll("[\\p{C}\\p{Zl}\\p{Zp}]", " "));
     if (d.action() == TradeAction.HOLD) return;
-    if (flat == (d.action() == TradeAction.CLOSE) || !d.safe(limits())
-        || !s.market().frames().containsKey(d.frame())
-        || d.cancelled(BigDecimal.valueOf(s.market().quote().price()))) {
-      org.slf4j.LoggerFactory.getLogger(ShadowBook.class).warn("event=plan_invalid snapshot={}", s.id());
+    String invalid = null;
+    if (flat == (d.action() == TradeAction.CLOSE)) invalid = "POSITION";
+    else if (!d.safe(limits())) invalid = "RISK_AFTER_COSTS";
+    else if (!s.market().frames().containsKey(d.frame())) invalid = "FRAME";
+    else if (d.cancelled(BigDecimal.valueOf(s.market().quote().price()))) invalid = "LEVEL";
+    if (invalid != null) {
+      LOG.info("event=max_rejected snapshot={} reason={}", s.id(), invalid);
       return;
     }
     var plan = new TradingPlan(UUID.randomUUID(), plans.nextVersion(), s.id(), "SBER", d.proposal(hour),
         0, 0, d.reason(), flat ? "Стоп или цель" : "Закрытие позиции",
         flat ? "Касание уровня отмены или цели до входа, истечение срока" : "Истечение срока",
         s.captured().plusSeconds(d.seconds()), limits(), 1, paperMode, d);
-    review(s, agents, plan);
+    activate(s, plan);
+  }
+
+  private <T> List<T> advice(AgentRole role, Class<T> type) {
+    try {
+      return memory.latest(role, type).stream().toList();
+    } catch (RuntimeException unavailable) {
+      LOG.warn("event=advice_unavailable role={}", role);
+      return List.of();
+    }
   }
 
   private List<Map<String, Object>> research(Snapshot s) {
@@ -125,43 +145,31 @@ public record ShadowBook(
     }
   }
 
-  private void review(Snapshot s, Agents agents, TradingPlan plan) throws Exception {
-    var proposal = plan.proposal();
-    if (!plans.draft(plan, s)) return;
+  private void activate(Snapshot s, TradingPlan plan) {
+    if (!plans.draft(plan, s)) {
+      LOG.info("event=max_skipped snapshot={} reason=BUSY_OR_STOPPED", s.id());
+      return;
+    }
     try {
-      if (!validReview(s, plan)) {
-        plans.end(plan, REJECTED, "JAVA");
-        return;
-      }
+      // The persisted REVIEW transition records Java admission for a Max plan.
       if (!plans.advance(plan, DRAFT, REVIEW, null)) return;
-      var fresh = snapshot("REVIEW");
-      if (!Objects.equals(
-              fresh.market().starts().get(proposal.frame()),
-              s.market().starts().get(proposal.frame()))
-          || !allowed(s, plan)) {
-        plans.end(plan, INVALIDATED, "SNAPSHOT_CHANGED");
+      if (!validPlan(s, plan)) {
+        plans.end(plan, REJECTED, "STALE_OR_INADMISSIBLE");
         return;
       }
-      if (fresh.generation() != s.generation()) {
-        plans.end(plan, INVALIDATED, "GENERATION");
-        return;
+      if (!plans.advance(plan, REVIEW, APPROVED, new Review(Verdict.APPROVE, Reason.OK))) return;
+      if (plans.advance(plan, APPROVED, ACTIVE, null)) {
+        LOG.info("event=max_active snapshot={} plan={} paper={} waiting=NEW_QUOTE_IN_RANGE",
+            s.id(), plan.id(), paperMode);
+        if (paperMode) notifyTrader(n -> n.planActivated(plan));
       }
-      var review = agents.review(fresh, plan);
-      if (review.verdict() != Verdict.APPROVE) {
-        plans.advance(plan, REVIEW, REJECTED, review);
-        return;
-      }
-      if (!plans.advance(plan, REVIEW, APPROVED, review)) return;
-      if (!allowed(s, plan) || !validReview(fresh, plan)) plans.end(plan, INVALIDATED, "STALE");
-      else if (plans.advance(plan, APPROVED, ACTIVE, null) && paperMode)
-        notifyTrader(n -> n.planActivated(plan));
-    } catch (Exception e) {
-      plans.end(plan, REJECTED, "REVIEW_FAILED");
+    } catch (RuntimeException e) {
+      plans.end(plan, REJECTED, "JAVA_FAILED");
       throw e;
     }
   }
 
-  private boolean validReview(Snapshot s, TradingPlan plan) {
+  private boolean validPlan(Snapshot s, TradingPlan plan) {
     Instant now = Instant.now();
     var frame = plan.proposal().frame();
     var view = market.view(now);
@@ -284,7 +292,10 @@ public record ShadowBook(
       var side = sell ? Side.SELL : Side.BUY;
       double qty =
           closing ? account.qty().doubleValue() : risk.size(account, Market.STOCK, Side.BUY);
-      if (qty <= 0) return;
+      if (qty <= 0) {
+        plans.end(plan, INVALIDATED, "ZERO_SIZE_OR_RISK");
+        return;
+      }
       if (paperMode) {
         var before = account.realized();
         var fill = paper.execute(side, qty, price);
@@ -303,6 +314,8 @@ public record ShadowBook(
                   && !market.invalidatedAfter(live.original().captured())
                   && view.frames().containsKey(p.frame());
             });
+        LOG.info("event=max_execution plan={} action={} executed={} reason={}", plan.id(), p.action(),
+            executed, executed ? "FILLED" : "STATE_OR_QUOTE_CHANGED");
         if (executed) notifyTrader(n -> n.orderSettled(new TradingNotifier.Receipt(portfolio(),
             side, fill, account.cash(), closing ? account.realized().subtract(before) : null,
             plan.entry())));

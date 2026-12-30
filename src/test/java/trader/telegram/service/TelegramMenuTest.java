@@ -304,7 +304,7 @@ class TelegramMenuTest {
     cycles.save(new CycleReport(start, start.plusSeconds(900), List.of(result), false));
     assertTrue(reports.answer("/tokens").contains("GigaChat Lite · 264"));
     var models = reports.answer("/models");
-    for (var role : List.of("Наблюдатель · Lite", "Трейдер · Ultra", "Контролёр · Max", "Исследователь · Pro"))
+    for (var role : List.of("Наблюдатель · Lite", "Трейдер · Max", "Аналитик · Ultra", "Исследователь · Pro"))
       assertTrue(models.contains(role));
     assertTrue(models.contains("Ожидает первого анализа"));
     assertFalse(models.contains("Каскад"));

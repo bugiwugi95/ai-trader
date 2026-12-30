@@ -205,18 +205,16 @@ public record ReportService(
         && p.plan().expires().isAfter(Instant.now()));
     if (active.isPresent()) return text + "\n\n" + plan(active.get().plan());
     for (var row : memory.latestRoles()) {
-      if (!row.current() || row.role() == AgentRole.RESEARCHER) continue;
-      if ("REJECTED".equals(row.trust())) return text + "\nНе удалось подтвердить анализ.";
-      if (row.role() == AgentRole.REVIEWER && "VETO".equals(row.result().path("verdict").asText()))
-        return text + "\nПлан отклонён при независимой проверке.";
-      if (row.role() == AgentRole.TRADER && "HOLD".equals(row.result().path("action").asText()))
+      if (!row.current() || row.role() != AgentRole.TRADER) continue;
+      if ("REJECTED".equals(row.trust())) return text + "\nMax не смог сформировать решение.";
+      if ("HOLD".equals(row.result().path("action").asText()))
         return text + "\nОжидание · " + html(row.result().path("reason").asText("нет точки входа"));
     }
     return text + "\nНет подтверждённого плана с действующим сроком.";
   }
 
   private static final List<AgentRole> ROLES = List.of(AgentRole.OBSERVER, AgentRole.TRADER,
-      AgentRole.REVIEWER, AgentRole.RESEARCHER);
+      AgentRole.ANALYST, AgentRole.RESEARCHER);
 
   private String roles(boolean detail) {
     var out = new StringBuilder(detail ? "🤖 <b>Решения ИИ</b>\n" : "");

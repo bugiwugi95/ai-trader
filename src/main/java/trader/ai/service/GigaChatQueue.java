@@ -80,7 +80,7 @@ public final class GigaChatQueue {
       for (var it = trading.iterator(); it.hasNext(); ) {
         var job = it.next();
         var key = job.key;
-        if (key.mode == Mode.MULTI_AGENT && (key.model == Model.ULTRA || key.model == Model.MAX)) {
+        if (key.mode == Mode.MULTI_AGENT && key.model == Model.MAX) {
           planningStreak++;
           it.remove();
           return job;

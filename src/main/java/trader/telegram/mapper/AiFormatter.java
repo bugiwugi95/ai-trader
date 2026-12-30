@@ -77,8 +77,9 @@ public final class AiFormatter {
   public static String role(AgentRole role) {
     return switch (role) {
       case OBSERVER -> "Наблюдатель · Lite";
-      case TRADER -> "Трейдер · Ultra";
-      case REVIEWER -> "Контролёр · Max";
+      case TRADER -> "Трейдер · Max";
+      case REVIEWER -> "Архив проверки";
+      case ANALYST -> "Аналитик · Ultra";
       case RESEARCHER -> "Исследователь · Pro";
     };
   }
@@ -128,7 +129,10 @@ public final class AiFormatter {
       case "UNAVAILABLE" -> "ответ недоступен";
       case "INTERRUPTED", "RESTART_OR_STOP", "GENERATION" -> "остановка или перезапуск";
       case "EXPERIMENT" -> "ошибка исследования";
-      case "JAVA" -> "проверка Java не пройдена";
+      case "STALE_OR_INADMISSIBLE" -> "изменились данные, позиция или условия допуска";
+      case "ZERO_SIZE_OR_RISK" -> "недостаточно средств на лот или достигнут лимит";
+      case "LEVEL" -> "достигнут уровень отмены, стоп или цель";
+      case "JAVA_FAILED", "JAVA" -> "проверка Java не пройдена";
       case "REVIEW_FAILED", "REVIEW_TIMEOUT" -> "контроль не завершён";
       case "DATA_GAP" -> "потеря потока или смена сессии";
       case "STALE", "SNAPSHOT_CHANGED" -> "данные изменились или устарели";
@@ -164,17 +168,18 @@ public final class AiFormatter {
     return title + "\n" + switch (role) {
       case OBSERVER -> label(r.path("regime").asText()) + " · " + label(r.path("change").asText())
           + " · " + label(r.path("opportunity").asText())
-          + "\nПересмотр плана — " + (r.path("reconsider").asBoolean()
+          + "\nLite предлагает пересмотр — " + (r.path("reconsider").asBoolean()
               || "REVERSAL".equals(r.path("change").asText()) ? "да" : "нет");
       case TRADER -> {
         String decision = r.path("action").asText();
-        if (decision.equals("HOLD")) yield label(decision);
-        yield label(decision) + " · " + strategy + " · " + label(r.path("frame").asText())
+        if (decision.equals("HOLD")) yield label(decision) + " · " + html(r.path("reason").asText());
+        yield label(decision) + " · " + label(r.path("frame").asText())
             + "\nЦена " + number(r.path("low").decimalValue(), 2) + "–"
-            + amount(r.path("high").decimalValue()) + " · " + r.path("hourMsk").asInt()
-            + " ч МСК" + (row.planExpiry() == null ? " · предложение на " + r.path("seconds").asInt() + " с"
+            + amount(r.path("high").decimalValue()) + (row.planExpiry() == null ? " · предложение на " + r.path("seconds").asInt() + " с"
                 : " · до " + date(row.planExpiry()));
       }
+      case ANALYST -> label(r.path("opportunity").asText()) + " · " + label(r.path("frame").asText())
+          + " · " + html(r.path("pattern").asText());
       case REVIEWER -> label(r.path("verdict").asText()) + " · " + label(r.path("reason").asText());
       case RESEARCHER -> label(r.path("pattern").asText()) + " · " + strategy;
     };

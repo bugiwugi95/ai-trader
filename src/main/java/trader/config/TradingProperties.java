@@ -77,6 +77,7 @@ public record TradingProperties(
     OBSERVER,
     RESEARCHER,
     TRADER,
+    ANALYST,
     REVIEWER
   }
 

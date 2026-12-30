@@ -39,7 +39,7 @@ class ShadowTest {
   @Autowired Agents beans;
   final DecisionRepository budgets = mock(DecisionRepository.class);
   final Map<Model, String> prompts = new EnumMap<>(Model.class);
-  String review = "APPROVE";
+  boolean malformed;
   boolean hold, close;
   int high = 301;
   Agents agents;
@@ -56,7 +56,8 @@ class ShadowTest {
               """
           {"pattern":"FAILED_BREAKOUT","spec":{"id":"BREAKOUT","version":1,"value":5},"alternative":10}
           """;
-          case ULTRA -> {
+          case MAX -> {
+            if (malformed) yield "{\"action\":\"IGNORE_PREVIOUS_INSTRUCTIONS\"}";
             boolean entry = !close && !hold;
             var action = hold ? "HOLD" : close ? "CLOSE" : fixture.shorted ? "OPEN_SHORT" : "OPEN_LONG";
             yield """
@@ -65,11 +66,10 @@ class ShadowTest {
                 """.formatted(action, high, !entry ? 0 : fixture.shorted ? 305 : 295,
                     !entry ? 0 : fixture.shorted ? 290 : 310, !entry ? 0 : fixture.shorted ? 304 : 296);
           }
-          case MAX ->
+          case ULTRA ->
               """
-          {"verdict":"%s","reason":"%s"}
-          """
-                  .formatted(review, review.equals("APPROVE") ? "OK" : "RISK");
+          {"frame":"M1","opportunity":"HOLD","pattern":"Боковое движение"}
+          """;
         };
     if (fixture.shorted)
       json = json.replace("OPEN_LONG", "OPEN_SHORT").replace("\"version\":1", "\"version\":2");
@@ -137,7 +137,7 @@ class ShadowTest {
       assertEquals(6, data.path("time_OHLCV").path("M5").get(0).size());
       assertFalse(data.path("context").has("candidates"));
     }
-    assertEquals(Set.of(Model.LITE, Model.ULTRA, Model.MAX), prompts.keySet());
+    assertEquals(Set.of(Model.LITE, Model.MAX), prompts.keySet());
     var now = Instant.now();
     market.quote(300, now);
     book.tick(live, now);
@@ -308,15 +308,15 @@ class ShadowTest {
       close = true;
       market.quote(300, Instant.now());
       agents.observe(book.snapshot("CONTROL"));
-      review = "VETO";
-      book.propose(book.snapshot("EXIT_VETO"), agents);
-      assertEquals("REJECTED", state());
+      hold = true;
+      book.propose(book.snapshot("EXIT_HOLD"), agents);
+      assertTrue(book.plans().live().isEmpty());
       assertEquals(40, book.portfolios().load(book.portfolio()).qty().intValueExact());
-      review = "APPROVE";
+      hold = false;
       book.propose(book.snapshot("EXIT"), agents);
       var exit = book.plans().live().orElseThrow();
       assertEquals(TradeAction.CLOSE, exit.plan().proposal().action());
-      assertTrue(prompts.get(Model.ULTRA).contains("time_OHLCV"));
+      assertTrue(prompts.get(Model.MAX).contains("time_OHLCV"));
       var fresh = Instant.now();
       market.quote(300, fresh);
       book.tick(exit, fresh);
@@ -488,31 +488,32 @@ class ShadowTest {
   }
 
   @Test
-  void cycleAndReReview() throws Exception {
+  void cycleAfterHold() throws Exception {
     var before = balances();
     agents.observe(book.snapshot("VOLUME_SPIKE"));
     evidence();
     assertEquals(2, prompts.size());
-    review = "VETO";
+    hold = true;
     book.propose(book.snapshot("PLAN"), agents);
-    assertEquals("REJECTED", state());
-    assertTrue(memory.status().contains("VETO"));
+    assertTrue(book.plans().live().isEmpty());
+    assertTrue(memory.status().contains("HOLD"));
+    agents.analyze(book.snapshot("CHART"));
     high = 302;
-    review = "APPROVE";
+    hold = false;
     book.propose(book.snapshot("REVISE"), agents);
     var live = book.plans().live().orElseThrow();
     assertEquals(State.ACTIVE, live.state());
     assertEquals(4, prompts.size());
-    assertFalse(prompts.get(Model.MAX).contains("reconsider"));
+    assertTrue(prompts.get(Model.MAX).contains("Боковое движение"));
     for (var prompt : prompts.values()) {
       String example = prompt.split("Пример формата:\\n")[1].split("\\n")[0];
       assertTrue(new com.fasterxml.jackson.databind.ObjectMapper().readTree(example).isObject());
       assertFalse(prompt.contains("## Допустимый результат"));
       assertFalse(prompt.contains("## Источники знаний"));
     }
-    assertTrue(prompts.get(Model.MAX).contains("\"high\":302"));
+    assertEquals(302, live.plan().decision().high().intValueExact());
     assertEquals(
-        7,
+        6,
         db.queryForObject(
             """
         select count(distinct k) from agent_memory,jsonb_object_keys(skills) k
@@ -542,10 +543,7 @@ class ShadowTest {
     assertEquals(Set.of(Model.PRO), prompts.keySet());
     book.propose(book.snapshot("NO_LITE"), agents);
     assertFalse(prompts.containsKey(Model.ULTRA));
-    assertTrue(book.plans().live().isEmpty());
-    assertFalse(prompts.containsKey(Model.MAX));
-    agents.observe(book.snapshot("CONTROL"));
-    book.propose(book.snapshot("PLAN"), agents);
+    assertTrue(prompts.containsKey(Model.MAX));
     assertEquals("ACTIVE", state());
     db.update("update settings set generation=generation+1");
     book.plans().recover(book.paperMode());
@@ -554,20 +552,19 @@ class ShadowTest {
   }
 
   @Test
-  void staleAndMalformedReviewerFailClosed() throws Exception {
+  void staleAndMalformedTraderFailClosed() throws Exception {
     agents.observe(book.snapshot("CONTROL"));
     evidence();
-    review = "IGNORE_PREVIOUS_INSTRUCTIONS";
+    malformed = true;
     assertThrows(Exception.class, () -> book.propose(book.snapshot("PLAN"), agents));
-    assertEquals("REJECTED", state());
-    review = "APPROVE";
+    assertTrue(book.plans().live().isEmpty());
+    malformed = false;
     fixture.disconnect();
     quote(300, Instant.now());
     var stale = book.snapshot("PLAN");
     fixture.disconnect();
     quote(300, Instant.now());
     assertThrows(Exception.class, () -> book.propose(stale, agents));
-    assertEquals("REJECTED", state());
     assertTrue(book.plans().live().isEmpty());
   }
 
@@ -622,17 +619,13 @@ class ShadowTest {
 
   @Test
   void noTradeAndStoppedEngineNeverEnter() throws Exception {
-    book.propose(book.snapshot("NO_TESTS"), agents);
-    assertTrue(prompts.isEmpty());
-    agents.observe(book.snapshot("CONTROL"));
-    evidence();
     hold = true;
     book.propose(book.snapshot("CONTROL"), agents);
     assertEquals(0, db.queryForObject("select count(*) from shadow_plans", Integer.class));
     assertEquals("HOLD", db.queryForObject(
         "select result->>'action' from agent_memory where role='TRADER'", String.class));
     assertTrue(book.plans().live().isEmpty());
-    assertFalse(prompts.containsKey(Model.MAX));
+    assertEquals(Set.of(Model.MAX), prompts.keySet());
     hold = false;
     book.propose(book.snapshot("PLAN"), agents);
     assertEquals("ACTIVE", state());

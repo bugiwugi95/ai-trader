@@ -296,7 +296,7 @@ public class PortfolioRepository {
             fill.qty(),
             plan.snapshot(),
             account.mark(),
-            plan.decision() != null ? "ULTRA" : p.spec().id() + "@" + p.spec().version(),
+            plan.decision() != null ? "MAX" : p.spec().id() + "@" + p.spec().version(),
             Timestamp.from(deadline),
             INSTANCE,
             protective ? null : plan.id(),
