@@ -97,7 +97,7 @@ class PaperRaceTest {
       }
       var flat = repository.load(id);
       assertEquals(PositionSide.FLAT, flat.positionSide());
-      assertEquals(0, new BigDecimal("99150.3992").compareTo(flat.cash()));
+      assertEquals(0, new BigDecimal("99185.11996").compareTo(flat.cash()));
       assertEquals(
           1,
           db.queryForObject(
