@@ -2,7 +2,7 @@ package trader.shadow.service;
 
 import java.io.*;
 import java.net.URI;
-import java.net.http.*;
+import java.net.HttpURLConnection;
 import java.time.*;
 import java.time.format.*;
 import java.util.*;
@@ -28,23 +28,24 @@ public final class MarketNews {
 
   public void refresh() {
     var fresh = new ArrayList<Item>();
-    try (var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()) {
-      for (String url : List.of("https://www.cbr.ru/rss/RssPress", "https://tass.ru/rss/v2.xml")) {
-        var uri = URI.create(url);
-        var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(6)).build();
+    for (String url : List.of("https://www.cbr.ru/rss/RssPress", "https://tass.ru/rss/v2.xml")) {
+      var uri = URI.create(url);
+      try {
+        var connection = (HttpURLConnection) uri.toURL().openConnection();
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(3000);
+        connection.setReadTimeout(6000);
         try {
-          var response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-          try (var body = response.body()) {
-            if (response.statusCode() == 200)
-              fresh.addAll(parse(uri.getHost(), body.readNBytes(LIMIT + 1)));
+          if (connection.getResponseCode() != 200) throw new IOException();
+          try (var body = connection.getInputStream()) {
+            fresh.addAll(parse(uri.getHost(), body.readNBytes(LIMIT + 1)));
           }
-        } catch (InterruptedException stopped) {
-          Thread.currentThread().interrupt();
-          return;
-        } catch (Exception unavailable) {
-          org.slf4j.LoggerFactory.getLogger(MarketNews.class)
-              .warn("event=news_unavailable source={}", uri.getHost());
+        } finally {
+          connection.disconnect();
         }
+      } catch (Exception unavailable) {
+        org.slf4j.LoggerFactory.getLogger(MarketNews.class)
+            .warn("event=news_unavailable source={}", uri.getHost());
       }
     }
     items = fresh.stream().filter(i -> !i.published().isAfter(Instant.now()))

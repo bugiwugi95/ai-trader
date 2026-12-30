@@ -156,8 +156,17 @@ public record ShadowBook(
   public void propose(Snapshot s, Agents agents) throws Exception {
     boolean flat = s.portfolio().qty().signum() == 0;
     int hour = s.captured().atZone(MSK).getHour();
-    var eligible = flat ? candidates(s, null).stream()
-        .filter(e -> !paperMode || e.hours().contains(hour)).toList() : List.<Evidence>of();
+    var base = flat && paperMode ? baselines(s) : List.<Baseline>of();
+    List<Evidence> eligible = List.of();
+    if (flat) {
+      try {
+        eligible = candidates(s, null).stream()
+            .filter(e -> !paperMode || e.hours().contains(hour)).toList();
+      } catch (RuntimeException unavailable) {
+        if (base.isEmpty()) throw unavailable;
+        org.slf4j.LoggerFactory.getLogger(ShadowBook.class).warn("event=evidence_unavailable");
+      }
+    }
     var tests = new ArrayList<Evidence>();
     for (var a : eligible) {
       if (tests.size() >= 6) break;
@@ -175,7 +184,6 @@ public record ShadowBook(
               });
     }
     // No admissible entry and no position to close. Protection runs independently.
-    var base = flat && paperMode ? baselines(s) : List.<Baseline>of();
     if (tests.isEmpty() && base.isEmpty() && flat) return;
     var proposal =
         agents.plan(
@@ -202,11 +210,11 @@ public record ShadowBook(
     // HOLD is already recorded in agent_memory. It has no executable plan to review.
     if (proposal.action() == TradeAction.HOLD) return;
     var spec = proposal.spec();
-    if (flat && base.stream().noneMatch(b -> b.spec().equals(spec) && b.frame() == proposal.frame())
-        && tests.stream().noneMatch(e -> matches(e, proposal))) return;
+    boolean basic = base.stream().anyMatch(b -> b.spec().equals(spec) && b.frame() == proposal.frame());
+    if (flat && !basic && tests.stream().noneMatch(e -> matches(e, proposal))) return;
     var d = StrategyRegistry.definition(spec.id(), spec.version());
     long version = plans.nextVersion();
-    var matches = tests.stream().filter(e -> matches(e, proposal)).toList();
+    var matches = basic ? List.<Evidence>of() : tests.stream().filter(e -> matches(e, proposal)).toList();
     long evidence = matches.isEmpty() ? 0 : matches.getFirst().result();
     long confirmation = 0;
     for (var a : matches) {

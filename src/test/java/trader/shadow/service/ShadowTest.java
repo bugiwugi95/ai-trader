@@ -126,6 +126,7 @@ class ShadowTest {
     market.quote(300, Instant.now());
     book = new ShadowBook(memory, book.plans(), TestSettings.stock(), book.portfolios(),
         book.registry(), market.market, book.risk(), book.paper(), true);
+    book.portfolios().init(book.portfolio(), 100000, Mode.MULTI_AGENT);
     agents = new Agents(memory, agents.catalog(), agents.queue(), agents.settings(), budgets,
         agents.tools(), market.market);
     agents.observe(book.snapshot("CONTROL"));
