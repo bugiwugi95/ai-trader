@@ -56,32 +56,21 @@ class ShadowTest {
               """
           {"pattern":"FAILED_BREAKOUT","spec":{"id":"BREAKOUT","version":1,"value":5},"alternative":10}
           """;
-          case ULTRA ->
-              """
-          {"spec":{"id":"BREAKOUT","version":1,"value":5},"action":"OPEN_LONG","frame":"M1",
-           "low":299,"high":%d,"seconds":180,"hourMsk":%d}
-          """
-                  .formatted(high, Instant.now().atZone(ZoneId.of("Europe/Moscow")).getHour());
+          case ULTRA -> {
+            boolean entry = !close && !hold;
+            var action = hold ? "HOLD" : close ? "CLOSE" : fixture.shorted ? "OPEN_SHORT" : "OPEN_LONG";
+            yield """
+                {"action":"%s","frame":"M1","low":299,"high":%d,"seconds":180,
+                 "stop":%d,"target":%d,"cancelAt":%d,"reason":"Пробой уровня"}
+                """.formatted(action, high, !entry ? 0 : fixture.shorted ? 305 : 295,
+                    !entry ? 0 : fixture.shorted ? 290 : 310, !entry ? 0 : fixture.shorted ? 304 : 296);
+          }
           case MAX ->
               """
           {"verdict":"%s","reason":"%s"}
           """
                   .formatted(review, review.equals("APPROVE") ? "OK" : "RISK");
         };
-    if (model == Model.ULTRA && book.paperMode()) {
-      var action = close ? "CLOSE" : fixture.shorted ? "OPEN_SHORT" : "OPEN_LONG";
-      json = """
-          {"action":"%s","frame":"M1","low":299,"high":301,"seconds":180,
-           "stop":%d,"target":%d,"reason":"Пробой уровня"}
-          """.formatted(action, close ? 0 : fixture.shorted ? 305 : 295,
-              close ? 0 : fixture.shorted ? 290 : 310);
-    }
-    if (model == Model.ULTRA && hold)
-      json =
-          json.replace("OPEN_LONG", "HOLD")
-              .replace("BREAKOUT", "NO_TRADE")
-              .replace("\"value\":5", "\"value\":0");
-    if (close && model == Model.ULTRA) json = json.replace("OPEN_LONG", "CLOSE");
     if (fixture.shorted)
       json = json.replace("OPEN_LONG", "OPEN_SHORT").replace("\"version\":1", "\"version\":2");
     return new AiProvider.Reply(100, true, json);
@@ -115,7 +104,7 @@ class ShadowTest {
             book.plans(),
             book.settings(),
             book.portfolios(),
-            book.registry(),
+            null,
             fixture.market,
             book.risk(),
             book.paper(),
@@ -124,7 +113,7 @@ class ShadowTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-  void defaultPaperSignalWorksWithoutResearch(boolean shorted) throws Exception {
+  void autonomousPaperEntryAgainstJavaSignalWithoutResearch(boolean shorted) throws Exception {
     db.update("update settings set multi_paper=true");
 
     fixture.shorted = shorted;
@@ -132,7 +121,7 @@ class ShadowTest {
     market.shorted = !shorted; // Java breakout points in the opposite direction.
     market.quote(300, Instant.now());
     book = new ShadowBook(memory, book.plans(), TestSettings.stock(), book.portfolios(),
-        book.registry(), market.market, book.risk(), book.paper(), true);
+        null, market.market, book.risk(), book.paper(), true);
     book.portfolios().init(book.portfolio(), 100000, Mode.MULTI_AGENT);
     agents = new Agents(memory, agents.catalog(), agents.queue(), agents.settings(), budgets,
         agents.tools(), market.market);
@@ -260,7 +249,7 @@ class ShadowTest {
             book.plans(),
             TestSettings.stock(),
             book.portfolios(),
-            book.registry(),
+            null,
             market.market,
             book.risk(),
             book.paper(),
@@ -336,7 +325,7 @@ class ShadowTest {
             book.plans(),
             book.settings(),
             book.portfolios(),
-            book.registry(),
+            null,
             market.market,
             book.risk(),
             book.paper(),
@@ -508,7 +497,7 @@ class ShadowTest {
     }
     assertTrue(prompts.get(Model.MAX).contains("\"high\":302"));
     assertEquals(
-        10,
+        7,
         db.queryForObject(
             """
         select count(distinct k) from agent_memory,jsonb_object_keys(skills) k

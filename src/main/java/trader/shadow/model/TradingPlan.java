@@ -24,54 +24,69 @@ public record TradingPlan(
     boolean paper,
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     Decision decision) {
-  public TradingPlan(
-      UUID id,
-    long version,
-    UUID snapshot,
-    String symbol,
-    Proposal proposal,
-    long evidenceId,
-    long confirmationId,
-    String entry,
-    String exit,
-    String cancel,
-    Instant expires,
-    Limits limits,
-    int maxExecutions,
-    boolean paper) {
+  public TradingPlan {
+    if (decision != null && !proposal.equals(decision.proposal(proposal.hourMsk())))
+      throw new IllegalArgumentException("PLAN_MISMATCH");
+  }
+
+  public TradingPlan(UUID id, long version, UUID snapshot, String symbol, Proposal proposal,
+      long evidenceId, long confirmationId, String entry, String exit, String cancel, Instant expires,
+      Limits limits, int maxExecutions, boolean paper) {
     this(id, version, snapshot, symbol, proposal, evidenceId, confirmationId, entry, exit,
         cancel, expires, limits, maxExecutions, paper, null);
   }
 
   public record Decision(Frame frame, TradeAction action, BigDecimal low, BigDecimal high,
-      int seconds, BigDecimal stop, BigDecimal target, String reason) {
+      int seconds, BigDecimal stop, BigDecimal target, BigDecimal cancelAt, String reason) {
     public Decision {
       new Proposal(null, frame, action, low, high, seconds, 0);
       if (reason.isBlank() || reason.length() > 180 || !reason.matches(".*[А-Яа-яЁё].*"))
         throw new IllegalArgumentException("REASON");
-      for (var level : java.util.List.of(stop, target))
+      for (var level : java.util.List.of(stop, target, cancelAt))
         if (level.scale() > 9 || level.scale() < -9 || level.signum() < 0
             || level.compareTo(BigDecimal.valueOf(1e9)) > 0)
           throw new IllegalArgumentException("PRICE_RANGE");
       boolean valid = switch (action) {
-        case OPEN_LONG -> stop.signum() > 0 && stop.compareTo(low) < 0 && target.compareTo(high) > 0;
-        case OPEN_SHORT -> target.signum() > 0 && target.compareTo(low) < 0 && stop.compareTo(high) > 0;
-        case CLOSE, HOLD -> stop.signum() == 0 && target.signum() == 0;
+        case OPEN_LONG -> stop.signum() > 0 && stop.compareTo(cancelAt) <= 0
+            && cancelAt.compareTo(low) < 0 && target.compareTo(high) > 0;
+        case OPEN_SHORT -> target.signum() > 0 && target.compareTo(low) < 0 && stop.compareTo(cancelAt) >= 0
+            && cancelAt.compareTo(high) > 0;
+        case CLOSE, HOLD -> cancelAt.signum() == 0 && stop.signum() == 0 && target.signum() == 0;
       };
       if (!valid) throw new IllegalArgumentException("LEVELS");
     }
 
+    public Proposal proposal(int hour) {
+      return new Proposal(null, frame, action, low, high, seconds, hour);
+    }
+
     public boolean safe(Limits limits) {
       if (stop.signum() == 0) return true;
-      boolean sell = action == TradeAction.OPEN_SHORT;
-      double cost = (1 + limits.fee()) * (1 + limits.slippage());
-      double proceeds = (1 - limits.fee()) * (1 - limits.slippage());
-      double worst = sell ? low.doubleValue() * proceeds : high.doubleValue() * cost;
-      return sell
-          ? stop.doubleValue() <= worst * (1 + limits.stopLoss())
-              && target.doubleValue() * cost < worst && target.doubleValue() >= high.doubleValue() * proceeds * (1 - limits.takeProfit())
-          : stop.doubleValue() >= worst * (1 - limits.stopLoss())
-              && target.doubleValue() * proceeds > worst && target.doubleValue() <= low.doubleValue() * cost * (1 + limits.takeProfit());
+      var one = BigDecimal.ONE;
+      var fee = BigDecimal.valueOf(limits.fee());
+      var slip = BigDecimal.valueOf(limits.slippage());
+      var loss = BigDecimal.valueOf(limits.stopLoss());
+      var profit = BigDecimal.valueOf(limits.takeProfit());
+      var cost = one.add(fee).multiply(one.add(slip));
+      var proceeds = one.subtract(fee).multiply(one.subtract(slip));
+      if (action == TradeAction.OPEN_SHORT) {
+        var entry = low.multiply(proceeds);
+        return stop.multiply(cost).compareTo(entry.multiply(one.add(loss))) <= 0
+            && target.multiply(cost).compareTo(entry) < 0
+            && target.compareTo(high.multiply(proceeds).multiply(one.subtract(profit))) >= 0;
+      }
+      var entry = high.multiply(cost);
+      return stop.multiply(proceeds).compareTo(entry.multiply(one.subtract(loss))) >= 0
+          && target.multiply(proceeds).compareTo(entry) > 0
+          && target.compareTo(low.multiply(cost).multiply(one.add(profit))) <= 0;
+    }
+
+    public boolean cancelled(BigDecimal price) {
+      return !hit(price).isEmpty() || switch (action) {
+        case OPEN_LONG -> price.compareTo(cancelAt) <= 0;
+        case OPEN_SHORT -> price.compareTo(cancelAt) >= 0;
+        default -> false;
+      };
     }
 
     public String hit(BigDecimal price) {

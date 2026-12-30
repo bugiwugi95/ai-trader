@@ -101,7 +101,8 @@ public final class Ui {
     };
     boolean close = d.action() == TradeAction.CLOSE;
     return action + (close ? "\nВыход " : "\nВход ") + amount(d.low()) + " – " + amount(d.high())
-        + (close ? "" : "\nЦель " + amount(d.target()) + " · стоп " + amount(d.stop()))
+        + (close ? "" : "\nЦель " + amount(d.target()) + " · стоп " + amount(d.stop())
+            + "\nОтмена до входа при касании " + amount(d.cancelAt()) + " или цели")
         + "\n" + html(d.reason()) + "\nДо " + date(plan.expires()) + " по Самаре";
   }
 

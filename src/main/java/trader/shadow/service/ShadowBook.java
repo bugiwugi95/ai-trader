@@ -12,11 +12,7 @@ import trader.config.TradingProperties.*;
 import trader.market.client.SberMarket;
 import trader.portfolio.model.Portfolio;
 import trader.portfolio.repository.PortfolioRepository;
-import trader.research.repository.ResearchRepository;
-import trader.research.strategy.StrategyRegistry;
-import trader.research.strategy.StrategyRegistry.*;
 import trader.risk.service.RiskService;
-import trader.shadow.dto.AgentResponse.*;
 import trader.shadow.model.TradingPlan;
 import trader.shadow.model.TradingPlan.*;
 import trader.shadow.repository.AgentMemory;
@@ -31,22 +27,12 @@ public record ShadowBook(
     ShadowPlanRepository plans,
     TradingProperties settings,
     PortfolioRepository portfolios,
-    ResearchRepository registry,
+    TradingNotifier notifier,
     SberMarket market,
     RiskService risk,
     PaperTradingService paper,
     @org.springframework.beans.factory.annotation.Value("${agent.multi-paper:false}")
-        boolean paperMode,
-    TradingNotifier notifier) {
-  @org.springframework.beans.factory.annotation.Autowired
-  public ShadowBook {}
-
-  public ShadowBook(AgentMemory memory, ShadowPlanRepository plans, TradingProperties settings,
-      PortfolioRepository portfolios, ResearchRepository registry, SberMarket market,
-      RiskService risk, PaperTradingService paper, boolean paperMode) {
-    this(memory, plans, settings, portfolios, registry, market, risk, paper, paperMode, null);
-  }
-
+        boolean paperMode) {
   private void notifyTrader(java.util.function.Consumer<TradingNotifier> event) {
     if (notifier == null) return;
     try {
@@ -86,55 +72,9 @@ public record ShadowBook(
         settings.slippage());
   }
 
-  private List<Evidence> candidates(Snapshot s, TradingPlan plan) {
-    var regime = memory.observation().map(Observation::regime).orElse(Regime.UNKNOWN);
-    var evidence =
-        plan == null
-            ? memory.evidence()
-            : memory.evidence(plan.evidenceId(), plan.confirmationId());
-    return evidence.stream()
-        .filter(
-            e -> {
-              var d = StrategyRegistry.definition(e.spec().id(), e.spec().version());
-              return d.regimes().contains(regime)
-                  && (!paperMode || !e.hours().isEmpty())
-                  && d.frames().contains(e.frame())
-                  && s.market().frames().containsKey(e.frame())
-                  && e.profit().signum() > 0
-                  && e.trades() > 0
-                  && e.drawdown().doubleValue() < settings.drawdown() * 100;
-            })
-        .toList();
-  }
-
-  private boolean matches(Evidence test, Proposal p) {
-    return test.spec().equals(p.spec())
-        && test.frame() == p.frame()
-        && (!paperMode || test.hours().contains(p.hourMsk()));
-  }
-
-  private boolean admitted(Snapshot s, TradingPlan plan) {
-    if (paperMode && plan.evidenceId() == 0 && plan.confirmationId() == 0) {
-      var p = plan.proposal();
-      var d = StrategyRegistry.definition(p.spec().id(), p.spec().version());
-      return p.spec().paperBaseline(p.frame())
-          && memory.observation().map(o -> d.regimes().contains(o.regime())).orElse(false);
-    }
-    var tests = candidates(s, plan).stream().filter(e -> matches(e, plan.proposal())).toList();
-    return tests.stream()
-        .anyMatch(
-            a ->
-                a.result() == plan.evidenceId()
-                    && (!paperMode
-                        || tests.stream()
-                            .anyMatch(
-                                b -> b.result() == plan.confirmationId() && a.confirms(b))));
-  }
-
   private boolean allowed(Snapshot s, TradingPlan plan) {
     var p = plan.proposal();
-    if (plan.paper() != paperMode) return false;
-    if (plan.decision() == null && p.action() != TradeAction.CLOSE) registry.checkResearch(List.of(p.spec()));
+    if (plan.paper() != paperMode || plan.decision() == null) return false;
     if (!plan.limits().equals(limits())
         || plan.maxExecutions() != 1
         || !"SBER".equals(plan.symbol())
@@ -147,49 +87,33 @@ public record ShadowBook(
         || current.qty().compareTo(s.portfolio().qty()) != 0) return false;
     if (p.action() == TradeAction.HOLD) return false;
     if (p.action() == TradeAction.CLOSE) {
-      if (current.positionPlan() == null
-          || !current.positionPlan().equals(s.portfolio().positionPlan())) return false;
-      if (plan.decision() != null) return paperMode;
-      var open = plans.opening(current.positionPlan()).proposal();
-      return open.spec().equals(p.spec()) && open.frame() == p.frame();
+      return current.positionPlan() != null
+          && current.positionPlan().equals(s.portfolio().positionPlan());
     }
     return current.qty().signum() == 0 && risk.limit(s.portfolio()).isEmpty()
-        && (!paperMode || p.hourMsk() == s.captured().atZone(MSK).getHour()) && (plan.decision() != null ? paperMode && plan.decision().safe(limits()) : admitted(s, plan));
+        && plan.decision().safe(limits());
   }
 
   public void propose(Snapshot s, Agents agents) throws Exception {
     boolean flat = s.portfolio().qty().signum() == 0;
     int hour = s.captured().atZone(MSK).getHour();
-    if (paperMode) {
-      if (flat && (!risk.limit(s.portfolio()).isEmpty() || portfolios.pending(portfolio()).isPresent())) return;
-      var tests = research(s);
-      var d = agents.decide(s, Map.of("limits", limits(), "lite", memory.observation().stream().toList(),
-          "research", tests, "open", flat ? List.of() : List.of(plans.opening(s.portfolio().positionPlan()))));
-      if (d.action() == TradeAction.HOLD || flat == (d.action() == TradeAction.CLOSE)
-          || !d.safe(limits()) || !s.market().frames().containsKey(d.frame())) return;
-      var proposal = new Proposal(null, d.frame(), d.action(), d.low(), d.high(), d.seconds(), hour);
-      var plan = new TradingPlan(UUID.randomUUID(), plans.nextVersion(), s.id(), "SBER", proposal,
-          0, 0, d.reason(), flat ? "Стоп или цель" : "Закрытие позиции",
-          flat ? "Касание стопа или цели до входа, истечение срока" : "Истечение срока",
-          s.captured().plusSeconds(d.seconds()), limits(), 1, true, d);
-      review(s, agents, plan, tests);
+    if (portfolios.pending(portfolio()).isPresent() || flat && !risk.limit(s.portfolio()).isEmpty()) return;
+    var lite = memory.observation();
+    if (flat && lite.isEmpty()) return;
+    var d = agents.decide(s, Map.of("limits", limits(), "lite", lite.stream().toList(),
+        "research", research(s), "open", flat ? List.of() : List.of(plans.opening(s.portfolio().positionPlan()))));
+    if (d.action() == TradeAction.HOLD) return;
+    if (flat == (d.action() == TradeAction.CLOSE) || !d.safe(limits())
+        || !s.market().frames().containsKey(d.frame())
+        || d.cancelled(BigDecimal.valueOf(s.market().quote().price()))) {
+      org.slf4j.LoggerFactory.getLogger(ShadowBook.class).warn("event=plan_invalid snapshot={}", s.id());
       return;
     }
-    // Historical simulation retains its strategy comparison contract.
-    var tests = flat ? candidates(s, null).stream().limit(6).toList() : List.<Evidence>of();
-    if (tests.isEmpty() && flat) return;
-    var proposal = agents.plan(s, Map.of("candidates", tests, "hourMsk", hour,
-        "open", flat ? List.of() : List.of(plans.opening(s.portfolio().positionPlan()).proposal()),
-        "limits", limits(), "lite", memory.observation().stream().toList()));
-    if (proposal.action() == TradeAction.HOLD) return;
-    var match = tests.stream().filter(e -> matches(e, proposal)).findFirst();
-    if (flat && match.isEmpty()) return;
-    var spec = proposal.spec();
-    var d = StrategyRegistry.definition(spec.id(), spec.version());
-    var plan = new TradingPlan(UUID.randomUUID(), plans.nextVersion(), s.id(), "SBER", proposal,
-        match.map(Evidence::result).orElse(0L), 0, d.entry(), d.exit(), d.cancel(),
-        s.captured().plusSeconds(proposal.seconds()), limits(), 1, false);
-    review(s, agents, plan, tests);
+    var plan = new TradingPlan(UUID.randomUUID(), plans.nextVersion(), s.id(), "SBER", d.proposal(hour),
+        0, 0, d.reason(), flat ? "Стоп или цель" : "Закрытие позиции",
+        flat ? "Касание уровня отмены или цели до входа, истечение срока" : "Истечение срока",
+        s.captured().plusSeconds(d.seconds()), limits(), 1, paperMode, d);
+    review(s, agents, plan);
   }
 
   private List<Map<String, Object>> research(Snapshot s) {
@@ -201,7 +125,7 @@ public record ShadowBook(
     }
   }
 
-  private void review(Snapshot s, Agents agents, TradingPlan plan, Object tests) throws Exception {
+  private void review(Snapshot s, Agents agents, TradingPlan plan) throws Exception {
     var proposal = plan.proposal();
     if (!plans.draft(plan, s)) return;
     try {
@@ -222,7 +146,7 @@ public record ShadowBook(
         plans.end(plan, INVALIDATED, "GENERATION");
         return;
       }
-      var review = agents.review(fresh, plan, tests);
+      var review = agents.review(fresh, plan);
       if (review.verdict() != Verdict.APPROVE) {
         plans.advance(plan, REVIEW, REJECTED, review);
         return;
@@ -342,10 +266,10 @@ public record ShadowBook(
         plans.end(plan, INVALIDATED, "ADMISSION");
         return;
       }
-      if (plan.decision() != null && (!plan.decision().hit(price).isEmpty()
+      if (plan.decision() != null && (plan.decision().cancelled(price)
           || range != null && java.util.stream.Stream.of(range.low(), range.high())
               .anyMatch(e -> e.at().isAfter(live.activated())
-                  && !plan.decision().hit(BigDecimal.valueOf(e.price())).isEmpty()))) {
+                  && plan.decision().cancelled(BigDecimal.valueOf(e.price()))))) {
         plans.end(plan, INVALIDATED, "LEVEL");
         return;
       }
@@ -354,12 +278,11 @@ public record ShadowBook(
       var account = portfolios.load(portfolio());
       account.update(q.price(), now.atZone(MSK).toLocalDate());
       boolean closing = p.action() == TradeAction.CLOSE;
-      if (plan.decision() == null && !closing && p.hourMsk() != now.atZone(MSK).getHour()) return;
       boolean sell = closing ? !account.shorted() : p.action() == TradeAction.OPEN_SHORT;
       var side = sell ? Side.SELL : Side.BUY;
       double qty =
           closing ? account.qty().doubleValue() : risk.size(account, Market.STOCK, Side.BUY);
-      if (qty <= 0 || plan.decision() == null && !closing && market.signal(p.frame(), p.spec(), now) != side) return;
+      if (qty <= 0) return;
       if (paperMode) {
         var before = account.realized();
         var fill = paper.execute(side, qty, price);
@@ -376,9 +299,7 @@ public record ShadowBook(
               var view = market.view(check);
               return q.equals(view.quote())
                   && !market.invalidatedAfter(live.original().captured())
-                  && (closing || plan.decision() != null
-                      || (p.hourMsk() == check.atZone(MSK).getHour()
-                          && market.signal(p.frame(), p.spec(), check) == side));
+                  && view.frames().containsKey(p.frame());
             });
         if (executed) notifyTrader(n -> n.orderSettled(new TradingNotifier.Receipt(portfolio(),
             side, fill, account.cash(), closing ? account.realized().subtract(before) : null,
@@ -393,17 +314,18 @@ public record ShadowBook(
     boolean close = p.action() == TradeAction.CLOSE;
     if (!close) {
       account.update(live.entry().doubleValue(), live.entered().atZone(MSK).toLocalDate());
-      account.apply(p.action(), paper.execute(p.spec().opening(), live.quantity(), live.entry()));
+      account.apply(p.action(), paper.execute(p.action() == TradeAction.OPEN_SHORT ? Side.SELL : Side.BUY,
+          live.quantity(), live.entry()));
     }
     account.update(q.price(), now.atZone(MSK).toLocalDate());
-    String reason = protection(account, range, live.entered(), now, null);
+    String reason = protection(account, range, live.entered(), now, plan.decision());
     if (close) reason = "CLOSE";
     else if (reason.isEmpty() && expired) reason = "TTL";
-    else if (reason.isEmpty() && market.signal(p.frame(), p.spec(), now) == p.spec().closing())
+    else if (plan.decision() == null && reason.isEmpty() && market.signal(p.frame(), p.spec(), now) == p.spec().closing())
       reason = "SIGNAL";
     if (reason.isEmpty()) return;
     var exit = close ? live.entry() : price;
-    var sell = paper.execute(p.spec().closing(), live.quantity(), exit);
+    var sell = paper.execute(account.shorted() ? Side.BUY : Side.SELL, live.quantity(), exit);
     var before = account.realized();
     account.apply(TradeAction.CLOSE, sell);
     var net = account.realized().subtract(before);
