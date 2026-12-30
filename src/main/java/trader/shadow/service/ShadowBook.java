@@ -122,8 +122,12 @@ public record ShadowBook(
       LOG.info("event=max_skipped snapshot={} reason=PENDING", s.id());
       return;
     }
+    var quote = BigDecimal.valueOf(s.market().quote().price());
     var d = agents.decide(s, Map.of("limits", Map.of("position", settings.position(),
         "fee", settings.fee(), "slippage", settings.slippage(), "lot", Market.STOCK.step()),
+        "entry", flat ? Map.of("LONG", paper.estimateEntry(false, quote, quote),
+            "SHORT", paper.estimateEntry(true, quote, quote)) : Map.of(),
+        "rejections", memory.costRejections(s.captured(), paperMode),
         "lite", advice(AgentRole.OBSERVER, trader.shadow.dto.AgentResponse.Observation.class),
         "ultra", advice(AgentRole.ANALYST, trader.shadow.dto.AgentResponse.Analysis.class),
         "experience", experience(s), "research", research(s), "open", positionContext(s)));
@@ -182,6 +186,9 @@ public record ShadowBook(
         plans.end(plan, REJECTED, "STALE_OR_INADMISSIBLE");
         return;
       }
+      var d = plan.decision();
+      if (rejectEntry(plan, d.action() == TradeAction.OPEN_SHORT ? d.low() : d.high(), REJECTED))
+        return;
       if (!plans.advance(plan, REVIEW, APPROVED, new Review(Verdict.APPROVE, Reason.OK))) return;
       if (plans.advance(plan, APPROVED, ACTIVE, null)) {
         LOG.info("event=max_active snapshot={} plan={} paper={} waiting=NEW_QUOTE_IN_RANGE",
@@ -192,6 +199,17 @@ public record ShadowBook(
       plans.end(plan, REJECTED, "JAVA_FAILED");
       throw e;
     }
+  }
+
+  private boolean rejectEntry(TradingPlan plan, BigDecimal price, State state) {
+    var d = plan.decision();
+    if (d.action() == TradeAction.CLOSE || d.action() == TradeAction.HOLD) return false;
+    var estimate = paper.estimateEntry(d.action() == TradeAction.OPEN_SHORT, price, d.target());
+    if (estimate.net().signum() > 0) return false;
+    plans.end(plan, state, "NON_POSITIVE_NET " + d.action() + " entry=" + price
+        + " target=" + d.target() + " breakEvenQuote=" + estimate.breakEvenQuote()
+        + " fees=" + estimate.fees() + " slippage=" + estimate.slippage() + " net=" + estimate.net());
+    return true;
   }
 
   private boolean validPlan(Snapshot s, TradingPlan plan) {
@@ -321,6 +339,7 @@ public record ShadowBook(
         plans.end(plan, INVALIDATED, "ZERO_SIZE");
         return;
       }
+      if (rejectEntry(plan, price, INVALIDATED)) return;
       if (paperMode) {
         var before = account.realized();
         var fill = paper.execute(side, qty, price);

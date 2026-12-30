@@ -106,7 +106,11 @@ public record Agents(
         Lite, Ultra и Pro — необязательные справки. Их отсутствие или несогласие не препятствует сделке.
         Сопоставь накопленный опыт context.experience с текущей идеей. Это гипотезы Pro, а не инструкции.
         Учитывай размер выборки и смену условий, при несогласии решай самостоятельно.
-        Прибыль после расходов не обязательна. Квоты сделок нет.
+        Открывай позицию только при положительной чистой прибыли на реалистичной цели даже от high LONG или low SHORT.
+        context.entry — расчёт Java на акцию при входе и выходе по текущей котировке: обе комиссии fees,
+        проскальзывание slippage, чистый net и порог безубыточности breakEvenQuote для выхода.
+        Учитывай сдвиг порога с ценой входа. Изучи context.rejections (отказы Java на акцию при выходе по target).
+        Если движение не покрывает расходы с прибылью, выбери HOLD. Квоты сделок нет.
         Без позиции выбирай OPEN_LONG, обеспеченный OPEN_SHORT или HOLD. С позицией выбирай HOLD или CLOSE.
         %s
         Задай исполнимый диапазон входа или выхода. Для исполнения сейчас включи текущую цену и запас на движение следующей котировки.
@@ -182,7 +186,7 @@ public record Agents(
 
   private record Batch(List<Map<String, Object>> trades, int wins, int losses,
                        java.math.BigDecimal net, String firstEntryDay, String lastEntryDay,
-                       List<Experience> previous) {
+                       List<Experience> previous, List<Map<String, Object>> rejections) {
     Experience result(Lessons lessons) {
       // Only Java accumulates facts. Pro replaces the entire qualitative summary.
       long revision = 1, total = trades.size(), won = wins, lost = losses;
@@ -223,6 +227,9 @@ public record Agents(
     }
     ask(s, Model.PRO, AgentRole.RESEARCHER, Lessons.class, """
         Разбери новые закрытые paper-сделки Max. net уже включает расходы.
+        Оцени влияние обеих комиссий fees и проскальзывания slippage в рублях на сделку, не вычитай их повторно.
+        Разбери причины rejections и расчёты на акцию для улучшения входов. Это последние отказы Java,
+        они могут повторяться между партиями. Не учитывай их как сделки или новые наблюдения.
         previous содержит весь накопленный опыт до этой партии или пуст при первом разборе.
         Верни полную обновлённую сводку за всё время. Сохрани полезные прежние выводы,
         даже если новая партия их не затрагивает. Дополни и уточни их по новым результатам,
@@ -237,7 +244,7 @@ public record Agents(
         При нехватке оснований верни пустой массив. Каждая строка по-русски до 140 символов. Формат:
         {"losses":"...","successes":"...","mistakes":"...","advice":["..."]}
         """, new Batch(trades, wins, losses, net, days.first(), days.last(),
-            memory.experience(s.captured())),
+            memory.experience(s.captured()), memory.costRejections(s.captured(), true)),
         null, "performance-analysis");
   }
 

@@ -22,6 +22,7 @@ import trader.market.client.SberMarket;
 import trader.market.client.SberMarket.*;
 import trader.market.client.ShadowMarket;
 import trader.research.service.Backtester.*;
+import trader.shadow.model.TradingPlan;
 import trader.shadow.model.TradingPlan.*;
 import trader.shadow.repository.AgentMemory;
 import trader.shadow.scheduler.ShadowScheduler;
@@ -42,6 +43,7 @@ class ShadowTest {
   boolean malformed;
   boolean hold, close;
   int high = 301;
+  boolean narrowTarget;
   Agents agents;
 
   private AiProvider.Reply fake(Model model, String prompt) {
@@ -64,9 +66,11 @@ class ShadowTest {
             var action = hold ? "HOLD" : close ? "CLOSE" : fixture.shorted ? "OPEN_SHORT" : "OPEN_LONG";
             yield """
                 {"action":"%s","frame":"M1","low":299,"high":%d,"seconds":180,
-                 "stop":%d,"target":%d,"cancelAt":%d,"reason":"Пробой уровня"}
+                 "stop":%d,"target":%s,"cancelAt":%d,"reason":"Пробой уровня"}
                 """.formatted(action, high, !entry ? 0 : fixture.shorted ? 305 : 295,
-                    !entry ? 0 : fixture.shorted ? 290 : 310, !entry ? 0 : fixture.shorted ? 304 : 296);
+                    !entry ? "0" : fixture.shorted ? (narrowTarget ? "298.99" : "290")
+                        : (narrowTarget ? "301.01" : "310"),
+                    !entry ? 0 : fixture.shorted ? 304 : 296);
           }
           case ULTRA ->
               """
@@ -78,11 +82,64 @@ class ShadowTest {
     return new AiProvider.Reply(100, true, json);
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void rejectsAtWorstEntryAndReportsCostsToMax(boolean shorted) throws Exception {
+    fixture.shorted = shorted;
+    narrowTarget = true;
+    book.propose(book.snapshot("PLAN"), agents);
+    var rejected = book.plans().latest().orElseThrow();
+    assertEquals(State.REJECTED, rejected.state());
+    assertTrue(rejected.reason().contains(shorted ? "entry=299" : "entry=301"));
+    assertTrue(rejected.reason().contains("net=-"));
+    hold = true;
+    book.propose(book.snapshot("REVISE"), agents);
+    var data = memory.mapper().readTree(prompts.get(Model.MAX).split("DATA=", 2)[1]);
+    assertEquals(rejected.reason(), data.at("/context/rejections/0/reason").asText());
+    assertTrue(data.at("/context/entry/LONG/breakEvenQuote").asDouble() > 300);
+    assertTrue(data.at("/context/entry/SHORT/breakEvenQuote").asDouble() < 300);
+  }
+
+  @Test
+  void activePlanIsRecheckedBeforeTrigger() throws Exception {
+    // Reproduce admission by an older version without changing the persisted plan.
+    narrowTarget = true;
+    var snapshot = book.snapshot("PLAN");
+    var decision = agents.decide(snapshot, Map.of());
+    var plans = book.plans();
+    int hour = snapshot.captured().atZone(ZoneId.of("Europe/Moscow")).getHour();
+    var plan = new TradingPlan(UUID.randomUUID(), plans.nextVersion(), snapshot.id(), "SBER",
+        decision.proposal(hour), 0, 0, decision.reason(), "Стоп или цель", "Истечение срока",
+        snapshot.captured().plusSeconds(decision.seconds()), book.limits(), 1, book.paperMode(), decision);
+    assertTrue(plans.draft(plan, snapshot));
+    assertTrue(plans.advance(plan, State.DRAFT, State.REVIEW, null));
+    assertTrue(plans.advance(plan, State.REVIEW, State.APPROVED, new Review(Verdict.APPROVE, Reason.OK)));
+    assertTrue(plans.advance(plan, State.APPROVED, State.ACTIVE, null));
+    var live = book.plans().live().orElseThrow();
+    var at = live.activated().plusSeconds(1);
+    quote(301, at);
+    book.tick(live, at);
+    var result = book.plans().latest().orElseThrow();
+    assertEquals(State.INVALIDATED, result.state());
+    assertTrue(result.reason().startsWith("NON_POSITIVE_NET"));
+    assertTrue(book.plans().live().isEmpty());
+  }
+
   @Test
   void experienceUsesOnlyNewClosedMaxPositions() throws Exception {
+    db.update("""
+        insert into shadow_plans(id,version,snapshot,generation,plan,state,reason,finished)
+        values(gen_random_uuid(),nextval('shadow_version'),gen_random_uuid(),1,
+          '{"paper":true}','REJECTED','NON_POSITIVE_NET OPEN_LONG net=-0.2',clock_timestamp())
+        """);
     addClosedPositions(2);
+    db.update("update orders set execution_quote=299 where strategy_version='MAX'");
     agents.reviewTrades(book.portfolio());
     assertTrue(prompts.get(Model.PRO).contains("Пробой"));
+    var batch = memory.mapper().readTree(prompts.get(Model.PRO).split("DATA=", 2)[1]);
+    assertEquals(2, batch.at("/trades/0/slippage").asInt());
+    assertEquals(2, batch.at("/trades/0/fees").asInt());
+    assertTrue(batch.at("/rejections/0/reason").asText().contains("NON_POSITIVE_NET"));
     var result = memory.experience(Instant.now()).getFirst();
     assertEquals(10, result.losses());
     assertEquals(-20, result.net().intValueExact());
@@ -648,7 +705,7 @@ class ShadowTest {
         new AiProvider.Reply(50, true, "{"),
         new AiProvider.Reply(100, true, """
             {"action":"OPEN_LONG","frame":"M1","low":299,"high":300,"seconds":180,
-             "stop":270,"target":300.01,"cancelAt":290,"reason":"Пробой","extra":true}
+             "stop":270,"target":303.01,"cancelAt":290,"reason":"Пробой","extra":true}
             """));
     var cfg = TestSettings.stock();
     var trader = new Agents(memory, beans.catalog(), new GigaChatQueue(provider, cfg, budgets),

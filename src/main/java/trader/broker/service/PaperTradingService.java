@@ -18,10 +18,29 @@ public record PaperTradingService(TradingProperties properties) {
   }
 
   public BigDecimal breakEvenQuote(Portfolio p) {
+    return breakEvenQuote(p.shorted(), p.entry());
+  }
+
+  private BigDecimal breakEvenQuote(boolean shorted, BigDecimal entry) {
     // Paper execution is linear in quote. Round towards the first non-losing SBER tick.
-    var unit = execute(p.shorted() ? Side.BUY : Side.SELL, 1, BigDecimal.ONE);
-    var factor = p.shorted() ? unit.price().add(unit.fee()) : unit.price().subtract(unit.fee());
-    return p.entry().divide(factor, 2, p.shorted() ? RoundingMode.FLOOR : RoundingMode.CEILING);
+    var unit = execute(shorted ? Side.BUY : Side.SELL, 1, BigDecimal.ONE);
+    var factor = shorted ? unit.price().add(unit.fee()) : unit.price().subtract(unit.fee());
+    return entry.divide(factor, 2, shorted ? RoundingMode.FLOOR : RoundingMode.CEILING);
+  }
+
+  // Both costs are proportional to size, so the sign is identical for every positive lot count.
+  public record EntryEstimate(BigDecimal breakEvenQuote, BigDecimal fees, BigDecimal slippage,
+      BigDecimal net) {}
+
+  public EntryEstimate estimateEntry(boolean shorted, BigDecimal quote, BigDecimal target) {
+    var buy = execute(Side.BUY, 1, shorted ? target : quote);
+    var sell = execute(Side.SELL, 1, shorted ? quote : target);
+    var entry = shorted ? sell.price().subtract(sell.fee()) : buy.price().add(buy.fee());
+    var gross = shorted ? quote.subtract(target) : target.subtract(quote);
+    var spread = sell.price().subtract(buy.price());
+    var fees = buy.fee().add(sell.fee());
+    return new EntryEstimate(breakEvenQuote(shorted, entry), fees, gross.subtract(spread),
+        spread.subtract(fees));
   }
 
   public OrderFill execute(Side side, double qty, BigDecimal price) {

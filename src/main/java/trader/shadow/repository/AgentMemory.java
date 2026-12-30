@@ -179,6 +179,15 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
         Timestamp.from(before));
   }
 
+  public List<Map<String, Object>> costRejections(Instant before, boolean paper) {
+    return db.queryForList("""
+        select version, state, reason from shadow_plans
+        where state in ('REJECTED','INVALIDATED') and starts_with(reason,'NON_POSITIVE_NET ')
+          and plan->>'paper'=? and finished<=?
+        order by version desc limit 3
+        """, Boolean.toString(paper), Timestamp.from(before));
+  }
+
   public List<Map<String, Object>> performance(Instant before) {
     return db.queryForList(
         """
@@ -224,6 +233,7 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
           select c.id, o.action as direction, o.at_time at time zone 'Europe/Moscow' as entry_msk,
             round(extract(epoch from c.at_time-o.at_time)) as seconds,
             t.quantity, t.price as entry, u.price as exit_price, t.commission+u.commission as fees,
+            (abs(t.price-o.execution_quote)+abs(u.price-c.execution_quote))*t.quantity as slippage,
             c.realized as net, c.exit_reason, p.plan->'decision' as idea,
             q.plan#>>'{decision,reason}' as exit_idea
           from orders c join orders o on o.plan_id=c.position_plan and o.portfolio=c.portfolio
@@ -242,7 +252,7 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
           update orders c set experience_snapshot=?,experience_started=clock_timestamp()
           from batch b where c.id=b.id and (select count(*) from batch)>=10 returning c.id
         )
-        select direction,entry_msk::text,seconds,quantity,entry,exit_price,fees,net,exit_reason,
+        select direction,entry_msk::text,seconds,quantity,entry,exit_price,fees,slippage,net,exit_reason,
           idea->>'frame' as frame,idea->>'stop' as stop,idea->>'target' as target,
           left(idea->>'reason',180) as rationale,left(exit_idea,180) as exit_idea
         from batch join claimed using(id) order by entry_msk
