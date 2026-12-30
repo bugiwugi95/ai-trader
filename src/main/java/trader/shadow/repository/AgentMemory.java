@@ -67,7 +67,7 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
         s.id(),
         role.name(),
         model.id,
-        role == AgentRole.RESEARCHER ? 3 : role == AgentRole.TRADER ? 6 : 5,
+        role == AgentRole.RESEARCHER ? 3 : role == AgentRole.TRADER ? 7 : 5,
         json(skills),
         json(s),
         s.generation(),

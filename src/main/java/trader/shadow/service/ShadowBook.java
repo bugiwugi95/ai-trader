@@ -94,6 +94,27 @@ public record ShadowBook(
     return current.qty().signum() == 0;
   }
 
+  private Map<String, Object> positionContext(Snapshot s) {
+    var p = s.portfolio();
+    if (p.qty().signum() == 0) return Map.of();
+    var opening = plans.opening(p.positionPlan());
+    var d = opening.decision();
+    var facts = new LinkedHashMap<String, Object>();
+    facts.put("heldSeconds", Duration.between(Instant.ofEpochMilli(p.openedMillis()), s.captured()).toSeconds());
+    facts.put("netIfClosed", paper.netIfClosed(p, p.mark()));
+    facts.put("breakEvenQuote", paper.breakEvenQuote(p));
+    facts.put("originalReason", opening.entry());
+    facts.put("frame", opening.proposal().frame());
+    if (d != null) {
+      facts.put("levelNow", d.levelAt(p.mark()));
+      facts.put("stop", d.stop());
+      facts.put("netAtStop", paper.netIfClosed(p, d.stop()));
+      facts.put("target", d.target());
+      facts.put("netAtTarget", paper.netIfClosed(p, d.target()));
+    }
+    return facts;
+  }
+
   public void propose(Snapshot s, Agents agents) throws Exception {
     boolean flat = s.portfolio().qty().signum() == 0;
     int hour = s.captured().atZone(MSK).getHour();
@@ -105,7 +126,7 @@ public record ShadowBook(
         "fee", settings.fee(), "slippage", settings.slippage(), "lot", Market.STOCK.step()),
         "lite", advice(AgentRole.OBSERVER, trader.shadow.dto.AgentResponse.Observation.class),
         "ultra", advice(AgentRole.ANALYST, trader.shadow.dto.AgentResponse.Analysis.class),
-        "research", research(s), "open", flat ? List.of() : List.of(plans.opening(s.portfolio().positionPlan()))));
+        "research", research(s), "open", positionContext(s)));
     LOG.info("event=max_decision snapshot={} action={} frame={} range={}..{} stop={} target={} cancel={} ttl={} reason={}",
         s.id(), d.action(), d.frame(), d.low(), d.high(), d.stop(), d.target(), d.cancelAt(), d.seconds(),
         d.reason().replaceAll("[\\p{C}\\p{Zl}\\p{Zp}]", " "));

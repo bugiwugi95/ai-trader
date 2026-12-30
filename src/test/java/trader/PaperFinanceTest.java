@@ -50,6 +50,26 @@ class PaperFinanceTest {
     money("99150.3992", p.cash());
   }
 
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void closingEstimateIncludesBothFillsAndFindsFirstNonLosingTick(boolean shorted) {
+    mark(300);
+    Side exit = shorted ? Side.BUY : Side.SELL;
+    p.apply(shorted ? TradeAction.OPEN_SHORT : TradeAction.OPEN_LONG,
+        paper.execute(shorted ? Side.SELL : Side.BUY, 40, p.mark()));
+    money("-48", paper.netIfClosed(p, p.mark()));
+    var threshold = paper.breakEvenQuote(p);
+    money(shorted ? "298.80" : "301.21", threshold);
+    assertTrue(paper.netIfClosed(p, threshold).signum() >= 0);
+    var worse = threshold.add(new BigDecimal(shorted ? "0.01" : "-0.01"));
+    assertTrue(paper.netIfClosed(p, worse).signum() < 0);
+    mark(shorted ? 290 : 310);
+    var estimate = paper.netIfClosed(p, p.mark());
+    assertTrue(estimate.signum() > 0);
+    p.apply(TradeAction.CLOSE, paper.execute(exit, 40, p.mark()));
+    assertEquals(0, estimate.compareTo(p.realized()));
+  }
+
   @Test
   void gapLossCannotBeHiddenOrFinanced() {
     mark(300);

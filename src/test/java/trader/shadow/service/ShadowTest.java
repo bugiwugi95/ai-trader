@@ -317,6 +317,21 @@ class ShadowTest {
       var exit = book.plans().live().orElseThrow();
       assertEquals(TradeAction.CLOSE, exit.plan().proposal().action());
       assertTrue(prompts.get(Model.MAX).contains("time_OHLCV"));
+      var open = new com.fasterxml.jackson.databind.ObjectMapper()
+          .readTree(prompts.get(Model.MAX).split("DATA=", 2)[1]).at("/context/open");
+      assertEquals("Пробой уровня", open.required("originalReason").asText());
+      assertEquals("NONE", open.required("levelNow").asText());
+      var original = live.plan().decision();
+      assertEquals(Decision.Level.TARGET, original.levelAt(original.target()));
+      assertEquals(Decision.Level.STOP, original.levelAt(original.stop()));
+      assertEquals(0, book.paper().breakEvenQuote(account)
+          .compareTo(open.required("breakEvenQuote").decimalValue()));
+      assertFalse(open.has("expires") || open.has("cancelAt"));
+      assertEquals(shorted ? 290 : 310, open.required("target").intValue());
+      assertEquals(shorted ? 305 : 295, open.required("stop").intValue());
+      assertTrue(open.required("netAtTarget").decimalValue().signum() > 0);
+      assertTrue(open.required("netAtStop").decimalValue().signum() < 0);
+      var estimate = open.required("netIfClosed").decimalValue();
       var fresh = Instant.now();
       market.quote(300, fresh);
       book.tick(exit, fresh);
@@ -325,6 +340,7 @@ class ShadowTest {
       var flat = book.portfolios().load(book.portfolio());
       assertEquals(PositionSide.FLAT, flat.positionSide());
       assertTrue(flat.realized().signum() < 0);
+      assertEquals(0, estimate.compareTo(flat.realized()));
       assertEquals(2, db.queryForObject(
           "select count(*) from orders o join trades t on t.order_id=o.id where position_plan=?",
           Integer.class, live.plan().id()));
