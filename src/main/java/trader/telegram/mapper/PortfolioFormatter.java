@@ -17,7 +17,7 @@ public final class PortfolioFormatter {
 
   public static String portfolio(String id, Portfolio p, PositionStats stats) {
     String position = p.qty().signum() == 0 ? "Открытых позиций нет"
-        : (p.shorted() ? "Short" : "Long") + " · " + quantity(p.qty()) + " шт."
+        : (p.shorted() ? "Короткая позиция" : "Длинная позиция") + " · " + quantity(p.qty()) + " шт."
             + "\nВход " + amount(p.entry()) + " · оценка " + amount(p.mark())
             + "\nПо позиции " + signed(p.unrealized())
             + (p.shorted() ? "\nОбеспечение " + amount(p.collateral())
@@ -59,8 +59,8 @@ public final class PortfolioFormatter {
         + strategy(t.portfolio())
         + "\n"
         + (t.shortLeg()
-            ? t.side() == Side.BUY ? "Закрытие Short" : "Открытие Short"
-            : t.side() == Side.BUY ? "Открытие Long" : "Закрытие Long")
+            ? t.side() == Side.BUY ? "Закрытие короткой позиции" : "Открытие короткой позиции"
+            : t.side() == Side.BUY ? "Открытие длинной позиции" : "Закрытие длинной позиции")
         + " · "
         + quantity(t.quantity())
         + " шт. × "
@@ -73,16 +73,22 @@ public final class PortfolioFormatter {
   }
 
   public static String receipt(Receipt r) {
+    return receipt(r, null);
+  }
+
+  public static String receipt(Receipt r, BigDecimal entry) {
     var fill = r.fill();
     if (fill.qty() == 0) return "Заявка отменена · Сбербанк\n" + strategy(r.id());
     var qty = BigDecimal.valueOf(fill.qty());
     return "📈 <b>"
-        + (r.side() == Side.BUY ? "Покупка · открытие Long" : "Продажа · закрытие Long")
+        + (r.side() == Side.BUY
+            ? r.profit() == null ? "Покупка · открытие длинной позиции" : "Закрытие короткой позиции"
+            : r.profit() == null ? "Открытие короткой позиции" : "Продажа · закрытие длинной позиции")
         + " · Сбербанк</b>\n"
         + strategy(r.id())
         + "\n\nКоличество: "
         + quantity(qty)
-        + " шт.\nЦена: "
+        + (entry == null ? " шт.\nЦена: " : " шт.\nВход " + amount(entry) + " · выход ")
         + amount(fill.price())
         + "\nСумма: "
         + amount(qty.multiply(fill.price()))
@@ -97,6 +103,7 @@ public final class PortfolioFormatter {
   }
 
   private static String receiptReason(Receipt r) {
+    if (r.id().endsWith(" MULTI_AGENT")) return html(r.reason());
     if (r.reason().startsWith("GigaChat-") && r.reason().contains(": "))
       return "Решение модели: «" + html(r.reason().substring(r.reason().indexOf(": ") + 2)) + "»";
     return StrategyText.tradeReason(r.reason(), r.side());

@@ -168,31 +168,51 @@ public record ReportService(
   }
 
   private String status() {
-    var status = StatusFormatter.format(state(), portfolioReports.mode(), ordinary(cycles.latest()),
-        ordinary(cycles.successful()), next(), queries.lastContact(), properties.demo(),
-        scheduler.failure(), queries.pending());
-    var algo = !properties.modes().contains(Mode.ALGO) ? "отключён"
-        : !portfolios.algoDisabled() && (properties.offlineDemo() || portfolios.running()) ? "включён" : "остановлен";
-    var out = new StringBuilder(status).append(price()).append("\nОбычный алгоритм · ")
-        .append(algo).append("\n").append(system());
-    if (enabled()) {
-      var rows = memory.latestRoles();
-      out.append("\n").append(AiFormatter.result(AgentRole.OBSERVER, rows, false));
-      for (var r : rows)
-        if (r.role() != AgentRole.OBSERVER && r.current() && "REJECTED".equals(r.trust()))
-          out.append("\n").append(AiFormatter.result(r.role(), rows, false));
-    }
+    var out = new StringBuilder("📊 <b>Статус · Сбербанк</b>\n").append(controls())
+        .append("\nЗаявок на сверке: ").append(queries.pending());
     if (portfolios.halted()) out.append("\n⚠️ Защитные выходы также остановлены.");
-    return out + portfolioReports.warnings();
+    return out + portfolioReports.accounts(false);
+  }
+
+  private String controls() {
+    boolean algo = properties.modes().contains(Mode.ALGO) && !portfolios.algoDisabled()
+        && (properties.offlineDemo() || portfolios.running());
+    return "Алгоритм · " + (algo ? "включён" : "выключен")
+        + "\nИИ · " + (!enabled() ? "выключен" : portfolioReports.multiPaper()
+            ? "виртуальная торговля" : "только наблюдение");
   }
 
   private String analysis() {
-    var text = ordinary(cycles.latest())
-        .map(r -> CycleFormatter.analysis(r, next()))
-        .orElse("🔍 Анализ рынка · нет данных алгоритма") + price();
-    if (!configured() || properties.demo()) return text;
-    return text + "\n\n" + AiFormatter.result(AgentRole.OBSERVER, memory.latestRoles(), true)
-        + "\n" + AiFormatter.plan(plans.latest());
+    if (properties.demo()) return ordinary(cycles.latest())
+        .map(r -> CycleFormatter.analysis(r, next())).orElse("Рынок · демонстрация, пока нет данных");
+    String text = "🔍 <b>Рынок</b>" + price();
+    if (!enabled()) return text + "\nИИ выключен.";
+    if (market.freshQuote(Instant.now()).isEmpty()) return text + "\nСделки приостановлены.";
+    text += memory.observation().map(o -> "\n" + switch (o.regime()) {
+      case TREND -> "Направленное движение";
+      case RANGE -> "Боковое движение";
+      case EXPANSION -> "Диапазон расширяется";
+      case UNKNOWN -> "Тренд не определён";
+    } + " · " + switch (o.opportunity()) {
+      case OPEN_LONG -> "возможен рост";
+      case OPEN_SHORT -> "возможно снижение";
+      case CLOSE -> "возможен разворот";
+      case HOLD -> "направление неясно";
+    }).orElse("\nНет свежего наблюдения.");
+    if (!portfolioReports.multiPaper()) text += "\nТолько наблюдение, сделки отключены.";
+    var active = plans.latest().filter(p -> p.current() && p.plan().decision() != null
+        && p.state() == trader.shadow.model.TradingPlan.State.ACTIVE
+        && p.plan().expires().isAfter(Instant.now()));
+    if (active.isPresent()) return text + "\n\n" + plan(active.get().plan());
+    for (var row : memory.latestRoles()) {
+      if (!row.current() || row.role() == AgentRole.RESEARCHER) continue;
+      if ("REJECTED".equals(row.trust())) return text + "\nНе удалось подтвердить анализ.";
+      if (row.role() == AgentRole.REVIEWER && "VETO".equals(row.result().path("verdict").asText()))
+        return text + "\nПлан отклонён при независимой проверке.";
+      if (row.role() == AgentRole.TRADER && "HOLD".equals(row.result().path("action").asText()))
+        return text + "\nОжидание · " + html(row.result().path("reason").asText("нет точки входа"));
+    }
+    return text + "\nНет подтверждённого плана с действующим сроком.";
   }
 
   private static final List<AgentRole> ROLES = List.of(AgentRole.OBSERVER, AgentRole.TRADER,
@@ -221,18 +241,14 @@ public record ReportService(
     if (!enabled()) return text + "\nИсполнение остановлено.";
     if (market.freshQuote(Instant.now()).isEmpty()) return text + price();
     if (memory.observation().isEmpty()) return text + "\nНет свежего наблюдения для нового плана.";
-    return text + "\nPaper · базовые параметры доступны без исследований Pro. Нужны сигнал, одобрение Max и проверка риска Java.";
+    return text + "\nДля сделки нужны план ИИ, независимая проверка и контроль риска.";
   }
 
   private String settings() {
     return "⚙️ <b>Настройки</b>\nСбербанк · "
         + portfolioReports.mode()
-        + (properties.modes().contains(Mode.ALGO) ? "\nОбычный алгоритм · Java · " + (portfolios.running() && !portfolios.algoDisabled() ? "включён" : "выключен") : "\nОбычный алгоритм отключён")
-        + (!properties.demo() && properties.markets().equals(Set.of(Market.STOCK))
-            ? "\nАнализ SBER по закрытию 15-минутной свечи"
-            : "\nИнтервал анализа: " + properties.minutes() + " мин")
-        + "\nВремя: Самара\nСводки: "
-        + (notificationsEnabled() ? "включены" : "отключены")
+        + "\n" + controls()
+        + "\nОбщий STOP остановит и защитные выходы. Позиции останутся открыты."
         + "\n\n<b>Ограничения</b>\nНа одну позицию: "
         + number(properties.position() * 100, 1)
         + "%\nДневной убыток: "
@@ -244,15 +260,6 @@ public record ReportService(
         + number(properties.stopLoss() * 100, 1)
         + "% · цель "
         + number(properties.takeProfit() * 100, 1)
-        + "%"
-        + "\n\n" + system()
-        + "\n" + String.join("\n", ROLES.stream().map(AiFormatter::role).toList())
-        + "\nJava · исполнение и контроль риска"
-        + "\nНаблюдения по событиям от 30 с, контроль каждые 5 мин."
-        + "\nПлан каждые 3 мин при отсутствии активного или по событию. Проверка при создании."
-        + "\nИсследования раз в час. Контроль условий каждую секунду."
-        + (properties.modes().contains(Mode.SINGLE) ? "\nОдна модель · " + model(properties.single().id) : "")
-        + (properties.modes().contains(Mode.CASCADE) ? "\nКаскад · до " + properties.calls() + " запросов" : "")
-        + "\n\nУведомления о сделках приходят отдельно от сводок.";
+        + "%";
   }
 }

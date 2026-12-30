@@ -39,6 +39,24 @@ class ContractTest {
   }
 
   @Test
+  void autonomousPlanCoversBothFeesAndEntireRange() throws Exception {
+    var json = """
+        {"frame":"M1","action":"OPEN_LONG","low":299,"high":301,"seconds":180,
+         "stop":295,"target":310,"cancelAt":296,"reason":"Пробой уровня"}
+        """;
+    var limits = new Limits(.15, .03, .1, .03, .06, .001, .001);
+    var decision = Agents.parse(json, Decision.class);
+    assertTrue(decision.safe(limits));
+    assertTrue(decision.cancelled(java.math.BigDecimal.valueOf(296)));
+    assertFalse(decision.cancelled(java.math.BigDecimal.valueOf(296.01)));
+    assertFalse(Agents.parse(json.replace("310", "302"), Decision.class).safe(limits));
+    assertFalse(Agents.parse(json.replace("295", "290"), Decision.class).safe(limits));
+    for (String invalid : new String[]{json.replace("296", "299"), json.replace("310", "300"),
+        json.replace("180", "3601"), json.replace("Пробой уровня", ""), json.replace("OPEN_LONG", "CLOSE")})
+      assertThrows(Exception.class, () -> Agents.parse(invalid, Decision.class));
+  }
+
+  @Test
   void shortRequiresShortVersion() throws Exception {
     String proposal =
         """

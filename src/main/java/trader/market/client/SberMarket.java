@@ -55,7 +55,11 @@ public final class SberMarket {
 
   public record Event(Type type, Instant at, Frame frame, double price) {}
 
-  record Bar(long start, double close, long volume, double high, double low) {
+  record Bar(long start, double close, long volume, double high, double low, double open) {
+    Bar(long start, double close, long volume, double high, double low) {
+      this(start, close, volume, high, low, close);
+    }
+
     Bar(long start, double close, long volume) {
       this(start, close, volume, close, close);
     }
@@ -66,7 +70,7 @@ public final class SberMarket {
           || close <= 0
           || volume < 0
           || !Double.isFinite(high)
-          || high < close
+          || !(low <= open && open <= high) || high < close
           || !(low > 0 && low <= close)) throw new IllegalArgumentException("Некорректная свеча");
     }
   }
@@ -209,6 +213,17 @@ public final class SberMarket {
     }
     if (Double.compare(old.fast(), old.slow()) != Double.compare(next.fast(), next.slow()))
       events.publishEvent(new Event(Type.REGIME_CHANGED, end, frame, latest.close));
+  }
+
+  public synchronized Map<Frame, List<List<Number>>> candles(View view) {
+    var result = new EnumMap<Frame, List<List<Number>>>(Frame.class);
+    view.starts().forEach((frame, last) -> {
+      var rows = history.get(frame).headMap(last, true).descendingMap().values().stream()
+          .limit(10).map(b -> List.<Number>of(b.start, b.open, b.high, b.low, b.close, b.volume))
+          .toList().reversed();
+      result.put(frame, rows);
+    });
+    return result;
   }
 
   public record View(

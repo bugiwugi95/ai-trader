@@ -79,7 +79,7 @@ class ShadowDiagnostic {
             book.plans(),
             cfg,
             book.portfolios(),
-            book.registry(),
+            null,
             fixture.market,
             book.risk(),
             book.paper(),

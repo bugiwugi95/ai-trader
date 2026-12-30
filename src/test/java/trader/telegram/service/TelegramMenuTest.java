@@ -147,7 +147,7 @@ class TelegramMenuTest {
     assertTrue(commands.accept(next + 1, true, "/summaries_off"));
     assertFalse(commands.accept(next + 1, true, "/summaries_on"));
     assertFalse(cycles.notificationsEnabled());
-    assertTrue(reports.answer("/settings").contains("отключены"));
+    assertFalse(reports.answer("/settings").contains("Сводки"));
     assertTrue(commands.accept(next + 2, true, "/summaries_on"));
     assertTrue(cycles.notificationsEnabled());
   }
@@ -184,7 +184,7 @@ class TelegramMenuTest {
             "MACD")) assertTrue(message.contains(text));
     assertFalse(message.contains("Каскад"));
     assertFalse(message.contains("GigaChat Pro"));
-    assertTrue(reports.answer("/status").contains(Ui.time(now)));
+    assertTrue(reports.answer("/status").contains("Алгоритм"));
   }
 
   @Autowired TelegramUpdateRepository updates;
@@ -242,7 +242,7 @@ class TelegramMenuTest {
     assertTrue(reports.answer("/tokens").contains("резерв " + Ui.count(1536)));
     assertTrue(reports.answer("/tokens").contains("Расход 264"));
     String trades = reports.answer("/trades");
-    assertTrue(trades.contains("Тест"));
+    assertFalse(trades.contains("Тест"));
     assertFalse(trades.contains("Другой"));
     db.update(
         "insert into orders values(?,?,?,?,?,'PENDING',now())",

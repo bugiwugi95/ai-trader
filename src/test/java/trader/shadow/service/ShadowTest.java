@@ -40,7 +40,7 @@ class ShadowTest {
   final DecisionRepository budgets = mock(DecisionRepository.class);
   final Map<Model, String> prompts = new EnumMap<>(Model.class);
   String review = "APPROVE";
-  boolean hold, close, baseline;
+  boolean hold, close;
   int high = 301;
   Agents agents;
 
@@ -56,25 +56,21 @@ class ShadowTest {
               """
           {"pattern":"FAILED_BREAKOUT","spec":{"id":"BREAKOUT","version":1,"value":5},"alternative":10}
           """;
-          case ULTRA ->
-              """
-          {"spec":{"id":"BREAKOUT","version":1,"value":5},"action":"OPEN_LONG","frame":"M1",
-           "low":299,"high":%d,"seconds":180,"hourMsk":%d}
-          """
-                  .formatted(high, Instant.now().atZone(ZoneId.of("Europe/Moscow")).getHour());
+          case ULTRA -> {
+            boolean entry = !close && !hold;
+            var action = hold ? "HOLD" : close ? "CLOSE" : fixture.shorted ? "OPEN_SHORT" : "OPEN_LONG";
+            yield """
+                {"action":"%s","frame":"M1","low":299,"high":%d,"seconds":180,
+                 "stop":%d,"target":%d,"cancelAt":%d,"reason":"Пробой уровня"}
+                """.formatted(action, high, !entry ? 0 : fixture.shorted ? 305 : 295,
+                    !entry ? 0 : fixture.shorted ? 290 : 310, !entry ? 0 : fixture.shorted ? 304 : 296);
+          }
           case MAX ->
               """
           {"verdict":"%s","reason":"%s"}
           """
                   .formatted(review, review.equals("APPROVE") ? "OK" : "RISK");
         };
-    if (model == Model.ULTRA && baseline) json = json.replace("\"value\":5", "\"value\":20");
-    if (model == Model.ULTRA && hold)
-      json =
-          json.replace("OPEN_LONG", "HOLD")
-              .replace("BREAKOUT", "NO_TRADE")
-              .replace("\"value\":5", "\"value\":0");
-    if (close && model == Model.ULTRA) json = json.replace("OPEN_LONG", "CLOSE");
     if (fixture.shorted)
       json = json.replace("OPEN_LONG", "OPEN_SHORT").replace("\"version\":1", "\"version\":2");
     return new AiProvider.Reply(100, true, json);
@@ -108,7 +104,7 @@ class ShadowTest {
             book.plans(),
             book.settings(),
             book.portfolios(),
-            book.registry(),
+            null,
             fixture.market,
             book.risk(),
             book.paper(),
@@ -117,28 +113,43 @@ class ShadowTest {
 
   @org.junit.jupiter.params.ParameterizedTest
   @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-  void defaultPaperSignalWorksWithoutResearch(boolean shorted) throws Exception {
+  void autonomousPaperEntryAgainstJavaSignalWithoutResearch(boolean shorted) throws Exception {
     db.update("update settings set multi_paper=true");
-    baseline = true;
+
     fixture.shorted = shorted;
+    var events = mock(trader.trading.event.TradingNotifier.class);
     var market = new ShadowMarket();
-    market.shorted = shorted;
+    market.shorted = !shorted; // Java breakout points in the opposite direction.
     market.quote(300, Instant.now());
     book = new ShadowBook(memory, book.plans(), TestSettings.stock(), book.portfolios(),
-        book.registry(), market.market, book.risk(), book.paper(), true);
+        events, market.market, book.risk(), book.paper(), true);
     book.portfolios().init(book.portfolio(), 100000, Mode.MULTI_AGENT);
     agents = new Agents(memory, agents.catalog(), agents.queue(), agents.settings(), budgets,
         agents.tools(), market.market);
     agents.observe(book.snapshot("CONTROL"));
     book.propose(book.snapshot("PLAN"), agents);
     var live = book.plans().live().orElseThrow();
+    verify(events).planActivated(live.plan());
     assertEquals(0, live.plan().evidenceId());
+    for (var prompt : prompts.values()) {
+      var data = new com.fasterxml.jackson.databind.ObjectMapper().readTree(prompt.split("DATA=")[1]);
+      assertEquals(10, data.path("time_OHLCV").path("M1").size());
+      assertEquals(6, data.path("time_OHLCV").path("M5").get(0).size());
+      assertFalse(data.path("context").has("candidates"));
+    }
     assertEquals(Set.of(Model.LITE, Model.ULTRA, Model.MAX), prompts.keySet());
     var now = Instant.now();
     market.quote(300, now);
     book.tick(live, now);
     assertEquals(shorted ? PositionSide.SHORT : PositionSide.LONG,
         book.portfolios().load(book.portfolio()).positionSide());
+    verify(events).orderSettled(argThat(r -> r.profit() == null));
+    var later = now.plusSeconds(1);
+    market.quote(shorted ? 305 : 295, later);
+    assertTrue(book.protect(later, null));
+    assertFalse(book.protect(later, null));
+    verify(events).orderSettled(argThat(r -> r.profit() != null && r.profit().signum() < 0));
+    verifyNoMoreInteractions(events);
   }
 
   @Test
@@ -253,7 +264,7 @@ class ShadowTest {
             book.plans(),
             TestSettings.stock(),
             book.portfolios(),
-            book.registry(),
+            null,
             market.market,
             book.risk(),
             book.paper(),
@@ -273,10 +284,6 @@ class ShadowTest {
     market.quote(300, Instant.now());
     int hour = Instant.now().atZone(ZoneId.of("Europe/Moscow")).getHour();
     assertFalse(memory.hasWindow(hour));
-    book.propose(book.snapshot("ONLY_ONE"), agents);
-    assertTrue(prompts.get(Model.ULTRA).contains("\"baseline\":[{"));
-    assertFalse(prompts.containsKey(Model.MAX));
-    assertTrue(book.plans().live().isEmpty());
     evidence(1);
     assertEquals("RESEARCH_ONLY", db.queryForObject(
         "select admission from strategy_versions where strategy_id='BREAKOUT' and version=?",
@@ -289,33 +296,9 @@ class ShadowTest {
     prompts.clear();
     var at = Instant.now();
     market.quote(300, at);
-    var before = book.portfolios().load(book.portfolio());
-    before.update(300, at.atZone(ZoneId.of("Europe/Moscow")).toLocalDate());
-    var fill = book.paper().execute(live.plan().proposal().spec().opening(), 40, before.mark());
+    assertNotNull(live.plan().decision());
     db.update("update strategy_versions set admission='BLOCKED' where strategy_id='BREAKOUT'");
-    assertFalse(
-        book.portfolios()
-            .executePlan(
-                book.portfolio(),
-                before,
-                live.plan(),
-                market.market.current(at),
-                fill,
-                null,
-                () -> true));
-    db.update("update strategy_versions set admission='RESEARCH_ONLY' where strategy_id='BREAKOUT'");
     db.update("update agent_memory set trust='REJECTED' where role='RESEARCHER'");
-    assertFalse(
-        book.portfolios()
-            .executePlan(
-                book.portfolio(),
-                before,
-                live.plan(),
-                market.market.current(at),
-                fill,
-                null,
-                () -> true));
-    db.update("update agent_memory set trust='HYPOTHESIS' where role='RESEARCHER'");
     book.tick(live, at);
     assertEquals("EXECUTED", state());
     var account = book.portfolios().load(book.portfolio());
@@ -333,7 +316,7 @@ class ShadowTest {
       book.propose(book.snapshot("EXIT"), agents);
       var exit = book.plans().live().orElseThrow();
       assertEquals(TradeAction.CLOSE, exit.plan().proposal().action());
-      assertTrue(prompts.get(Model.ULTRA).contains("\"candidates\":[]"));
+      assertTrue(prompts.get(Model.ULTRA).contains("time_OHLCV"));
       var fresh = Instant.now();
       market.quote(300, fresh);
       book.tick(exit, fresh);
@@ -357,7 +340,7 @@ class ShadowTest {
             book.plans(),
             book.settings(),
             book.portfolios(),
-            book.registry(),
+            null,
             market.market,
             book.risk(),
             book.paper(),
@@ -529,7 +512,7 @@ class ShadowTest {
     }
     assertTrue(prompts.get(Model.MAX).contains("\"high\":302"));
     assertEquals(
-        10,
+        7,
         db.queryForObject(
             """
         select count(distinct k) from agent_memory,jsonb_object_keys(skills) k
@@ -585,6 +568,19 @@ class ShadowTest {
     quote(300, Instant.now());
     assertThrows(Exception.class, () -> book.propose(stale, agents));
     assertEquals("REJECTED", state());
+    assertTrue(book.plans().live().isEmpty());
+  }
+
+  @Test
+  void cancellationSurvivesPriceRecoveryBeforeTick() throws Exception {
+    agents.observe(book.snapshot("CONTROL"));
+    book.propose(book.snapshot("PLAN"), agents);
+    var active = book.plans().live().orElseThrow();
+    var at = active.activated().plusSeconds(1);
+    var low = new Event(Type.PRICE_UPDATED, at, null, 296);
+    quote(300, at.plusSeconds(1));
+    book.tick(active, at.plusSeconds(1), new ShadowBook.Extremes(low, low));
+    assertEquals("INVALIDATED", state());
     assertTrue(book.plans().live().isEmpty());
   }
 

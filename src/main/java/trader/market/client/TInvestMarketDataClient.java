@@ -149,7 +149,8 @@ public final class TInvestMarketDataClient implements MarketDataProvider {
                   price(bar.required("close")),
                   bar.required("volume").asLong(-1),
                   price(bar.required("high")),
-                  price(bar.required("low"))));
+                  price(bar.required("low")),
+                  price(bar.required("open"))));
         }
         book.merge(frame, bars, now);
       } catch (RuntimeException e) {
