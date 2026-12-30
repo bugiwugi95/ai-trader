@@ -1,6 +1,7 @@
 package trader.telegram.service;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -85,6 +86,19 @@ class TelegramTradingNotifierTest {
       assertTrue(message.contains(s));
     for (String s : List.of("SELL", "MACD", "RSI", "EMA", "Exception"))
       assertFalse(message.contains(s));
+  }
+
+  @Test
+  void quietCyclesAndRepeatedErrorsAreSilent() {
+    var client = mock(trader.telegram.client.TelegramClient.class);
+    var notifier = new TelegramTradingNotifier(client, null);
+    notifier.cycleCompleted(sample("Ожидание", false));
+    notifier.cycleCompleted(sample("Ожидание", false));
+    notifier.orderSettled(new Receipt(ID, Side.SELL, new OrderFill(0, 0, 0), BigDecimal.ZERO, null, ""));
+    verifyNoInteractions(client);
+    notifier.critical("ИИ");
+    notifier.critical("ИИ");
+    verify(client).send(contains("ошибка"));
   }
 
   @Test

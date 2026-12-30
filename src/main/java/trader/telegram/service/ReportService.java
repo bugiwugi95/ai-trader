@@ -199,7 +199,7 @@ public record ReportService(
       case CLOSE -> "возможен разворот";
       case HOLD -> "направление неясно";
     }).orElse("\nНет свежего наблюдения.");
-    if (!portfolioReports.multiPaper()) return text + "\nВключено только наблюдение.";
+    if (!portfolioReports.multiPaper()) text += "\nТолько наблюдение, сделки отключены.";
     var active = plans.latest().filter(p -> p.current() && p.plan().decision() != null
         && p.state() == trader.shadow.model.TradingPlan.State.ACTIVE
         && p.plan().expires().isAfter(Instant.now()));
@@ -207,6 +207,8 @@ public record ReportService(
     for (var row : memory.latestRoles()) {
       if (!row.current() || row.role() == AgentRole.RESEARCHER) continue;
       if ("REJECTED".equals(row.trust())) return text + "\nНе удалось подтвердить анализ.";
+      if (row.role() == AgentRole.REVIEWER && "VETO".equals(row.result().path("verdict").asText()))
+        return text + "\nПлан отклонён при независимой проверке.";
       if (row.role() == AgentRole.TRADER && "HOLD".equals(row.result().path("action").asText()))
         return text + "\nОжидание · " + html(row.result().path("reason").asText("нет точки входа"));
     }

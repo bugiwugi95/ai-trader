@@ -117,24 +117,39 @@ class ShadowTest {
     db.update("update settings set multi_paper=true");
 
     fixture.shorted = shorted;
+    var events = mock(trader.trading.event.TradingNotifier.class);
     var market = new ShadowMarket();
     market.shorted = !shorted; // Java breakout points in the opposite direction.
     market.quote(300, Instant.now());
     book = new ShadowBook(memory, book.plans(), TestSettings.stock(), book.portfolios(),
-        null, market.market, book.risk(), book.paper(), true);
+        events, market.market, book.risk(), book.paper(), true);
     book.portfolios().init(book.portfolio(), 100000, Mode.MULTI_AGENT);
     agents = new Agents(memory, agents.catalog(), agents.queue(), agents.settings(), budgets,
         agents.tools(), market.market);
     agents.observe(book.snapshot("CONTROL"));
     book.propose(book.snapshot("PLAN"), agents);
     var live = book.plans().live().orElseThrow();
+    verify(events).planActivated(live.plan());
     assertEquals(0, live.plan().evidenceId());
+    for (var prompt : prompts.values()) {
+      var data = new com.fasterxml.jackson.databind.ObjectMapper().readTree(prompt.split("DATA=")[1]);
+      assertEquals(10, data.path("time_OHLCV").path("M1").size());
+      assertEquals(6, data.path("time_OHLCV").path("M5").get(0).size());
+      assertFalse(data.path("context").has("candidates"));
+    }
     assertEquals(Set.of(Model.LITE, Model.ULTRA, Model.MAX), prompts.keySet());
     var now = Instant.now();
     market.quote(300, now);
     book.tick(live, now);
     assertEquals(shorted ? PositionSide.SHORT : PositionSide.LONG,
         book.portfolios().load(book.portfolio()).positionSide());
+    verify(events).orderSettled(argThat(r -> r.profit() == null));
+    var later = now.plusSeconds(1);
+    market.quote(shorted ? 305 : 295, later);
+    assertTrue(book.protect(later, null));
+    assertFalse(book.protect(later, null));
+    verify(events).orderSettled(argThat(r -> r.profit() != null && r.profit().signum() < 0));
+    verifyNoMoreInteractions(events);
   }
 
   @Test
@@ -553,6 +568,19 @@ class ShadowTest {
     quote(300, Instant.now());
     assertThrows(Exception.class, () -> book.propose(stale, agents));
     assertEquals("REJECTED", state());
+    assertTrue(book.plans().live().isEmpty());
+  }
+
+  @Test
+  void cancellationSurvivesPriceRecoveryBeforeTick() throws Exception {
+    agents.observe(book.snapshot("CONTROL"));
+    book.propose(book.snapshot("PLAN"), agents);
+    var active = book.plans().live().orElseThrow();
+    var at = active.activated().plusSeconds(1);
+    var low = new Event(Type.PRICE_UPDATED, at, null, 296);
+    quote(300, at.plusSeconds(1));
+    book.tick(active, at.plusSeconds(1), new ShadowBook.Extremes(low, low));
+    assertEquals("INVALIDATED", state());
     assertTrue(book.plans().live().isEmpty());
   }
 

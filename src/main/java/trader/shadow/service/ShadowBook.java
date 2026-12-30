@@ -164,9 +164,11 @@ public record ShadowBook(
   private boolean validReview(Snapshot s, TradingPlan plan) {
     Instant now = Instant.now();
     var frame = plan.proposal().frame();
-    return now.isBefore(plan.expires())
+    var view = market.view(now);
+    return !plan.decision().cancelled(BigDecimal.valueOf(view.quote().price()))
+        && now.isBefore(plan.expires())
         && now.isBefore(s.market().quote().at().plusSeconds(60))
-        && Objects.equals(market.view(now).starts().get(frame), s.market().starts().get(frame))
+        && Objects.equals(view.starts().get(frame), s.market().starts().get(frame))
         && allowed(s, plan);
   }
 
@@ -266,14 +268,14 @@ public record ShadowBook(
         plans.end(plan, INVALIDATED, "ADMISSION");
         return;
       }
-      if (plan.decision() != null && (plan.decision().cancelled(price)
+      if (plan.decision().cancelled(price)
           || range != null && java.util.stream.Stream.of(range.low(), range.high())
               .anyMatch(e -> e.at().isAfter(live.activated())
-                  && plan.decision().cancelled(BigDecimal.valueOf(e.price()))))) {
+                  && plan.decision().cancelled(BigDecimal.valueOf(e.price())))) {
         plans.end(plan, INVALIDATED, "LEVEL");
         return;
       }
-      if (!q.at().isAfter(live.activated()) || !p.includes(price) || p.action() == TradeAction.HOLD)
+      if (!q.at().isAfter(live.activated()) || !p.includes(price))
         return;
       var account = portfolios.load(portfolio());
       account.update(q.price(), now.atZone(MSK).toLocalDate());

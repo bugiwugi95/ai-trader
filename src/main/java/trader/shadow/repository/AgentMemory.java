@@ -62,11 +62,12 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
     db.update(
         """
         insert into agent_memory(snapshot,role,model,prompt_version,skills,facts,generation,expires)
-        values(?,?,?,3,?::jsonb,?::jsonb,?,?)
+        values(?,?,?,?,?::jsonb,?::jsonb,?,?)
         """,
         s.id(),
         role.name(),
         model.id,
+        role == AgentRole.RESEARCHER ? 3 : 4,
         json(skills),
         json(s),
         s.generation(),
@@ -176,7 +177,7 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
         """
         select strategy,state,reason,net,extract(hour from at_time at time zone 'Europe/Moscow') as hour_msk
         from (
-          select plan#>>'{proposal,spec,id}' as strategy,state,reason,round(net,2) as net,finished as at_time
+          select coalesce(plan#>>'{proposal,spec,id}', 'ULTRA') as strategy,state,reason,round(net,2) as net,finished as at_time
             from shadow_plans where finished is not null and reason is distinct from 'PAPER'
           union all
           select strategy_version,'PAPER',exit_reason,round(realized,2),at_time from orders where realized is not null
