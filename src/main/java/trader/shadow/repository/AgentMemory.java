@@ -195,17 +195,27 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
         Timestamp.from(before));
   }
 
-  public record Lessons(String losses, String successes, String mistakes, String advice) {
+  public record Lessons(String losses, String successes, String mistakes, List<String> advice) {
     public Lessons {
-      for (String line : List.of(losses, successes, mistakes, advice))
+      if (advice.size() > 4) throw new IllegalArgumentException();
+      var lines = new ArrayList<>(List.of(losses, successes, mistakes));
+      lines.addAll(advice);
+      for (String line : lines)
         if (line.length() > 140 || !line.matches(".*[А-Яа-яЁё].*")
             || line.codePoints().anyMatch(Character::isISOControl))
           throw new IllegalArgumentException();
+      var distinct = new LinkedHashMap<String, String>();
+      for (String item : advice) {
+        String key = item.toLowerCase(Locale.ROOT).replaceAll("[^а-яёa-z0-9]", "");
+        distinct.putIfAbsent(key, item.strip());
+      }
+      advice = List.copyOf(distinct.values());
     }
   }
 
-  public record Experience(int trades, int wins, int losses, java.math.BigDecimal net,
-                           int days, Lessons lessons) {}
+  public record Experience(long revision, long trades, long wins, long losses,
+                           java.math.BigDecimal net, String firstEntryDay, String lastEntryDay,
+                           Lessons lessons) {}
 
   // Claim complete pairs in one statement. A crashed worker leaves a short lease.
   public List<Map<String, Object>> claimTrades(Snapshot s, String portfolio) {
@@ -242,8 +252,8 @@ public record AgentMemory(JdbcTemplate db, ObjectMapper mapper) {
   public List<Experience> experience(Instant before) {
     return db.query("""
         select result from agent_memory where role='RESEARCHER' and prompt_version=4
-          and trust='INTERPRETATION' and available<? and expires>statement_timestamp()
-        order by started desc limit 2
+          and trust='INTERPRETATION' and available<?
+        order by (result->>'revision')::bigint desc limit 1
         """, (rs, i) -> read(rs.getString(1), Experience.class), Timestamp.from(before));
   }
 

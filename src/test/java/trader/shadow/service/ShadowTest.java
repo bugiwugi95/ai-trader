@@ -53,7 +53,7 @@ class ShadowTest {
           {"regime":"EXPANSION","opportunity":"OPEN_LONG","change":"NEW","reconsider":false}
           """;
           case PRO -> prompt.contains("новые закрытые") ? """
-              {"losses":"Расходы","successes":"Нет","mistakes":"Нет","advice":"Слабая выборка"}
+              {"losses":"Расходы","successes":"Нет","mistakes":"Нет","advice":["Проверяй объём","проверяй объём."]}
               """ :
               """
           {"pattern":"FAILED_BREAKOUT","spec":{"id":"BREAKOUT","version":1,"value":5},"alternative":10}
@@ -80,8 +80,53 @@ class ShadowTest {
 
   @Test
   void experienceUsesOnlyNewClosedMaxPositions() throws Exception {
+    addClosedPositions(2);
+    agents.reviewTrades(book.portfolio());
+    assertTrue(prompts.get(Model.PRO).contains("Пробой"));
+    var result = memory.experience(Instant.now()).getFirst();
+    assertEquals(10, result.losses());
+    assertEquals(-20, result.net().intValueExact());
+    prompts.clear();
+    db.update("update orders set experience_started=now()-interval '2 hours' where experience_snapshot is not null");
+    agents.reviewTrades(book.portfolio());
+    assertFalse(prompts.containsKey(Model.PRO));
+    assertTrue(memory.pendingResearch().isEmpty());
+    assertTrue(result.lessons().advice().isEmpty());
+    assertThrows(java.io.IOException.class, () -> Agents.parse(
+        memory.json(result.lessons()).replace("Расходы", ""), AgentMemory.Lessons.class));
+
+    for (int revision = 2; revision <= 4; revision++) {
+      db.update("update agent_memory set expires=now()-interval '31 days' where prompt_version=4");
+      addClosedPositions(revision + 1);
+      agents.reviewTrades(book.portfolio());
+      var data = memory.mapper().readTree(prompts.get(Model.PRO).split("DATA=", 2)[1]);
+      assertEquals(1, data.path("previous").size());
+      assertEquals(revision - 1, data.at("/previous/0/revision").asInt());
+      assertEquals("Расходы", data.at("/previous/0/lessons/losses").asText());
+      var summaries = memory.experience(Instant.now());
+      assertEquals(1, summaries.size());
+      assertEquals(10 * revision, summaries.getFirst().trades());
+      assertEquals(-20 * revision, summaries.getFirst().net().intValueExact());
+      assertEquals(List.of("Проверяй объём"), summaries.getFirst().lessons().advice());
+    }
+    assertEquals(4, db.queryForObject("""
+        select count(*) from agent_memory where role='RESEARCHER' and prompt_version=4
+          and trust='INTERPRETATION'
+        """, Integer.class));
+    var paper = new ShadowBook(memory, book.plans(), book.settings(), book.portfolios(),
+        null, fixture.market, book.risk(), book.paper(), true);
+    quote(300, Instant.now());
+    hold = true;
+    paper.propose(paper.snapshot("CONTROL"), agents);
+    var context = memory.mapper().readTree(prompts.get(Model.MAX).split("DATA=", 2)[1]);
+    assertEquals(1, context.at("/context/experience").size());
+    assertEquals(40, context.at("/context/experience/0/trades").asInt());
+    assertEquals("Проверяй объём", context.at("/context/experience/0/lessons/advice/0").asText());
+  }
+
+  private void addClosedPositions(int daysAgo) throws Exception {
     for (int i = 0; i < 10; i++) {
-      if (i == 9) {
+      if (daysAgo == 2 && i == 9) {
         agents.reviewTrades(book.portfolio());
         assertFalse(prompts.containsKey(Model.PRO));
       }
@@ -95,31 +140,13 @@ class ShadowTest {
           with fills as (
             insert into orders(id,portfolio,candle,side,quantity,status,strategy_version,
               plan_id,position_plan,realized,exit_reason,at_time,snapshot_id)
-            values(gen_random_uuid(),?,1,'BUY',1,'FILLED','MAX',?,?,null,null,now()-interval '2 days',?),
+            values(gen_random_uuid(),?,1,'BUY',1,'FILLED','MAX',?,?,null,null,now()-? * interval '1 day',?),
                   (gen_random_uuid(),?,2,'SELL',1,'FILLED','MAX',null,?,?,'STOP',now()-interval '1 day',null)
             returning id
           )
           insert into trades(order_id,quantity,price,commission) select id,1,300,1 from fills
-          """, book.portfolio(), plan, plan, plan, book.portfolio(), plan, -2);
+          """, book.portfolio(), plan, plan, daysAgo, plan, book.portfolio(), plan, -2);
     }
-    agents.reviewTrades(book.portfolio());
-    assertTrue(prompts.get(Model.PRO).contains("Пробой"));
-    var result = memory.experience(Instant.now()).getFirst();
-    assertEquals(10, result.losses());
-    assertEquals(-20, result.net().intValueExact());
-    prompts.clear();
-    db.update("update orders set experience_started=now()-interval '2 hours' where experience_snapshot is not null");
-    agents.reviewTrades(book.portfolio());
-    assertFalse(prompts.containsKey(Model.PRO));
-    assertTrue(memory.pendingResearch().isEmpty());
-    assertEquals("Недостаточно данных", result.lessons().advice());
-    assertThrows(java.io.IOException.class, () -> Agents.parse(
-        memory.json(result.lessons()).replace("Расходы", ""), AgentMemory.Lessons.class));
-    var paper = new ShadowBook(memory, book.plans(), book.settings(), book.portfolios(),
-        null, fixture.market, book.risk(), book.paper(), true);
-    hold = true;
-    paper.propose(paper.snapshot("CONTROL"), agents);
-    assertTrue(prompts.get(Model.MAX).contains("Расходы"));
   }
 
   private void quote(double price, Instant at) {

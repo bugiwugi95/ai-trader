@@ -80,19 +80,20 @@ public record ReportService(
 
   private String experience() {
     var reports = memory.experience(Instant.now());
-    var out = new StringBuilder("📚 <b>Опыт Max · paper</b>\\nГипотезы Pro за 30 дней, новые сверху");
-    if (reports.isEmpty()) return out + "\\nПока нет выводов. Нужно от 10 новых закрытых сделок.";
-    for (var report : reports) {
-      var lessons = report.lessons();
-      out.append("\\n\\nСделок ").append(report.trades()).append(" · дней входа ").append(report.days())
-          .append(" · прибыльных ").append(report.wins()).append(" · убыточных ").append(report.losses())
-          .append(" · итог ").append(report.net().setScale(2, java.math.RoundingMode.HALF_UP)).append(" ₽")
-          .append("\\nПотери · ").append(html(lessons.losses()))
-          .append("\\nУспехи · ").append(html(lessons.successes()))
-          .append("\\nОшибки · ").append(html(lessons.mistakes()))
-          .append("\\nСовет · ").append(html(lessons.advice()));
-    }
-    return out.toString();
+    String title = "📚 <b>Опыт Max · paper</b>\n";
+    if (reports.isEmpty()) return title + "Пока нет выводов. Нужно от 10 новых закрытых сделок.";
+    var report = reports.getFirst();
+    var lessons = report.lessons();
+    return title + "Сводка Pro №" + report.revision() + " · входы по Москве "
+        + report.firstEntryDay() + " — " + report.lastEntryDay()
+        + "\nВсего сделок " + report.trades() + " · прибыльных " + report.wins()
+        + " · убыточных " + report.losses() + " · итог "
+        + report.net().setScale(2, java.math.RoundingMode.HALF_UP) + " ₽"
+        + "\nПотери · " + html(lessons.losses())
+        + "\nУспехи · " + html(lessons.successes())
+        + "\nОшибки · " + html(lessons.mistakes())
+        + "\nСоветы · " + (lessons.advice().isEmpty() ? "Недостаточно данных"
+            : html(String.join("\n• ", lessons.advice())));
   }
 
   private String checkModels() {

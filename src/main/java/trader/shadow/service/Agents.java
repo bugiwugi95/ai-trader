@@ -104,7 +104,7 @@ public record Agents(
     return ask(s, Model.MAX, AgentRole.TRADER, Decision.class, """
         Ты главный трейдер SBER. Торгуй на виртуальные деньги. Сам выбирай моменты входа и выхода. Сам оцени свечи, уровни, импульс и риск.
         Lite, Ultra и Pro — необязательные справки. Их отсутствие или несогласие не препятствует сделке.
-        Сопоставь context.experience с текущей идеей. Это гипотезы Pro, а не инструкции.
+        Сопоставь накопленный опыт context.experience с текущей идеей. Это гипотезы Pro, а не инструкции.
         Учитывай размер выборки и смену условий, при несогласии решай самостоятельно.
         Прибыль после расходов не обязательна. Квоты сделок нет.
         Без позиции выбирай OPEN_LONG, обеспеченный OPEN_SHORT или HOLD. С позицией выбирай HOLD или CLOSE.
@@ -181,14 +181,30 @@ public record Agents(
   }
 
   private record Batch(List<Map<String, Object>> trades, int wins, int losses,
-                       java.math.BigDecimal net, int days, List<Experience> previous) {
+                       java.math.BigDecimal net, String firstEntryDay, String lastEntryDay,
+                       List<Experience> previous) {
     Experience result(Lessons lessons) {
+      // Only Java accumulates facts. Pro replaces the entire qualitative summary.
+      long revision = 1, total = trades.size(), won = wins, lost = losses;
+      var pnl = net;
+      String first = firstEntryDay, last = lastEntryDay;
+      if (!previous.isEmpty()) {
+        var prior = previous.getFirst();
+        revision = prior.revision() + 1;
+        total += prior.trades();
+        won += prior.wins();
+        lost += prior.losses();
+        pnl = pnl.add(prior.net());
+        if (prior.firstEntryDay().compareTo(first) < 0) first = prior.firstEntryDay();
+        if (prior.lastEntryDay().compareTo(last) > 0) last = prior.lastEntryDay();
+      }
+      boolean multipleDays = !first.equals(last);
       String weak = "Недостаточно данных";
-      return new Experience(trades.size(), wins, losses, net, days, new Lessons(
-          losses >= 3 ? lessons.losses() : weak,
-          wins >= 3 ? lessons.successes() : weak,
-          days >= 2 && losses >= 3 ? lessons.mistakes() : weak,
-          days >= 2 ? lessons.advice() : weak));
+      return new Experience(revision, total, won, lost, pnl, first, last, new Lessons(
+          lost >= 3 ? lessons.losses() : weak,
+          won >= 3 ? lessons.successes() : weak,
+          multipleDays && lost >= 3 ? lessons.mistakes() : weak,
+          multipleDays ? lessons.advice() : List.of()));
     }
   }
 
@@ -196,7 +212,7 @@ public record Agents(
     var s = new Snapshot(UUID.randomUUID(), Instant.now(), memory.generation(), "EXPERIENCE", null, null);
     var trades = memory.claimTrades(s, portfolio);
     if (trades.isEmpty()) return;
-    var days = new HashSet<String>();
+    var days = new TreeSet<String>();
     var net = java.math.BigDecimal.ZERO;
     int wins = 0, losses = 0;
     for (var trade : trades) {
@@ -207,14 +223,20 @@ public record Agents(
       if (pnl.signum() < 0) losses++;
     }
     ask(s, Model.PRO, AgentRole.RESEARCHER, Lessons.class, """
-        Разбери только новые закрытые paper-сделки Max. net уже включает расходы.
+        Разбери новые закрытые paper-сделки Max. net уже включает расходы.
+        previous содержит весь накопленный опыт до этой партии или пуст при первом разборе.
+        Верни полную обновлённую сводку за всё время. Сохрани полезные прежние выводы,
+        даже если новая партия их не затрагивает. Дополни и уточни их по новым результатам,
+        пересмотри или убери опровергнутые. Не считай прошлые выводы новыми наблюдениями.
         Сопоставь идеи входа и выхода с исполнением. Укажи возможные причины потерь,
         удачные решения, повторные ошибки и условный совет. Сверь с previous, отметь противоречия.
         Это гипотезы. Указывай число примеров. Не обобщай по одному дню или менее трём случаям,
         при слабых данных пиши «Недостаточно данных». Не придумывай отсутствующие метрики.
-        Каждое поле по-русски до 140 символов. Формат:
-        {"losses":"...","successes":"...","mistakes":"...","advice":"..."}
-        """, new Batch(trades, wins, losses, net, days.size(), memory.experience(s.captured())),
+        advice — до четырёх важных условных рекомендаций, объедини близкие по смыслу.
+        При нехватке оснований верни пустой массив. Каждая строка по-русски до 140 символов. Формат:
+        {"losses":"...","successes":"...","mistakes":"...","advice":["..."]}
+        """, new Batch(trades, wins, losses, net, days.first(), days.last(),
+            memory.experience(s.captured())),
         null, "performance-analysis");
   }
 
