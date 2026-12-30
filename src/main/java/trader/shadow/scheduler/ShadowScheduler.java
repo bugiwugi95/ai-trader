@@ -79,6 +79,10 @@ public final class ShadowScheduler {
               } catch (Exception e) {
                 org.slf4j.LoggerFactory.getLogger(getClass())
                     .warn("event=shadow_skipped cause={}", e.getClass().getSimpleName());
+                if (busy == planning && book.notifier() != null && book.portfolios().shadowRunning()
+                    && !(e instanceof java.util.concurrent.CancellationException)
+                    && !(e instanceof IllegalStateException))
+                  book.notifier().critical("ИИ");
               } finally {
                 busy.set(false);
               }

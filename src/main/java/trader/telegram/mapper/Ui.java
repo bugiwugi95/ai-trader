@@ -78,7 +78,7 @@ public final class Ui {
                   case ALGO -> "📈 Обычный алгоритм";
                   case CASCADE -> "🧠 Каскад моделей";
                   case SINGLE -> "🤖 " + model(single.id);
-                  case MULTI_AGENT -> "Мультиагентная система";
+                  case MULTI_AGENT -> "ИИ";
                 };
             LABELS.put(
                 TradingProperties.portfolioId(experiment, market, mode, single),
@@ -89,6 +89,20 @@ public final class Ui {
   public static boolean isAlgo(String id) {
     var label = LABELS.get(id);
     return label != null && label.mode == Mode.ALGO;
+  }
+
+  public static String plan(trader.shadow.model.TradingPlan plan) {
+    var d = plan.decision();
+    String action = switch (d.action()) {
+      case OPEN_LONG -> "Длинная позиция";
+      case OPEN_SHORT -> "Короткая позиция";
+      case CLOSE -> "Закрытие позиции";
+      case HOLD -> "Ожидание";
+    };
+    boolean close = d.action() == TradeAction.CLOSE;
+    return action + (close ? "\nВыход " : "\nВход ") + amount(d.low()) + " – " + amount(d.high())
+        + (close ? "" : "\nЦель " + amount(d.target()) + " · стоп " + amount(d.stop()))
+        + "\n" + html(d.reason()) + "\nДо " + date(plan.expires()) + " по Самаре";
   }
 
   public static String strategy(String id) {

@@ -9,11 +9,11 @@ public class TelegramNavigation {
   private static final Map<String, String> LABELS =
       Map.ofEntries(
           Map.entry("/start", "🏠 Главное меню"),
-          Map.entry("/status", "📊 Состояние"),
+          Map.entry("/status", "📊 Статус"),
           Map.entry("/portfolio", "💼 Портфели"),
           Map.entry("/trades", "📈 Сделки"),
           Map.entry("/models", "🤖 Решения ИИ"),
-          Map.entry("/analysis", "🔍 Анализ рынка"),
+          Map.entry("/analysis", "🔍 Рынок"),
           Map.entry("/report", "💰 Доходность"),
           Map.entry("/tokens", "🧮 Токены"),
           Map.entry("/agents", "🧠 Мультиагентная система"),
@@ -26,21 +26,11 @@ public class TelegramNavigation {
           Map.entry("/shadow_off", "MULTI_AGENT ⏹"),
           Map.entry("/settings", "⚙️ Настройки"),
           Map.entry("/run", "▶️ Запустить"),
-          Map.entry("/stop", "⏹ Остановить"),
+          Map.entry("/stop", "⏹ STOP · остановить всё"),
           Map.entry("/summaries_on", "Включить сводки"),
           Map.entry("/summaries_off", "Отключить сводки"));
   public static final List<String> MENU =
-      List.of(
-          "/status",
-          "/portfolio",
-          "/trades",
-          "/models",
-          "/analysis",
-          "/report",
-          "/tokens",
-          "/settings",
-          "/run",
-          "/stop");
+      List.of("/status", "/analysis", "/trades", "/settings");
 
   private static List<Map<String, String>> row(String... keys) {
     return Arrays.stream(keys)
@@ -56,32 +46,14 @@ public class TelegramNavigation {
       }
       case "/settings", "/summaries_on", "/summaries_off" -> {
         rows.add(row("/budgets"));
-        rows.add(row("/check_models"));
         rows.add(row("/algo_on", "/algo_off"));
         rows.add(row("/shadow_on", "/shadow_off"));
-        rows.add(row("/summaries_on", "/summaries_off"));
-      }
-      case "/check_models" -> rows.add(row("/settings"));
-      case "/tokens" -> {
-        rows.add(row("/budgets"));
-        rows.add(row("/analysis", "/models"));
-        rows.add(row("/agents"));
+        rows.add(row("/stop"));
       }
       case "/budgets", "/saved", "/expired" -> {
         for (var b : TokenBudget.values())
           rows.add(List.of(Map.of("text", "✏️ " + b.title, "callback_data", "/edit_" + b.name())));
         rows.add(List.of(Map.of("text", "Назад", "callback_data", "/settings")));
-      }
-      case "/summary", "/analysis", "/status", "/run", "/stop" -> {
-        rows.add(row("/portfolio", "/models"));
-        if (!screen.equals("/analysis")) rows.add(row("/analysis"));
-      }
-      case "/portfolio", "/report" ->
-          rows.add(row("/trades", "/report".equals(screen) ? "/portfolio" : "/report"));
-      case "/trades" -> rows.add(row("/portfolio", "/models"));
-      case "/models" -> {
-        rows.add(row("/analysis", "/tokens"));
-        rows.add(row("/agents"));
       }
       default -> {}
     }

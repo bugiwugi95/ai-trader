@@ -76,9 +76,4 @@ public class TelegramBot {
     else api.show(answer, screen);
   }
 
-  @Scheduled(cron = "0 55 23 * * *", zone = "Europe/Samara")
-  public void daily() {
-    if (api.enabled() && portfolios.ownsEngine() && reports.notificationsEnabled())
-      api.show(reports.answer("/report"), "/report");
-  }
 }

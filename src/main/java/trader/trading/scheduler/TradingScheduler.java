@@ -131,10 +131,11 @@ public class TradingScheduler {
           && history.latest().map(previous -> sameProblem(report, previous)).orElse(false);
       history.save(report);
       if (report.hasErrors()) failure = "Ошибки анализа или исполнения";
-      if (!repeat && history.notificationsEnabled()) sendSummary(report);
+      if (!repeat && (report.hasErrors() || history.notificationsEnabled())) sendSummary(report);
     } catch (RuntimeException e) {
       failure = e.getClass().getSimpleName();
       log.error("event=cycle_failed at={} error={}", started, failure);
+      notifier.critical("Алгоритм");
     } finally {
       synchronized (this) {
         busy = false;

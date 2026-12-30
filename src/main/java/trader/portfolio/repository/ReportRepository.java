@@ -37,12 +37,11 @@ public class ReportRepository {
       boolean shortLeg,
       BigDecimal realized) {}
 
-  public List<Trade> trades() {
+  public List<Trade> trades(String id) {
     return db.query(
         "select t.at_time,o.portfolio,o.side,t.quantity,t.price,t.commission,o.short_leg,o.realized from trades t join"
             + " orders o on t.order_id=o.id where "
-            + SCOPE
-            + " order by t.at_time desc limit 10",
+            + SCOPE + " and o.portfolio=? order by t.at_time desc limit 5",
         (rs, n) ->
             new Trade(
                 rs.getTimestamp(1).toInstant(),
@@ -51,7 +50,14 @@ public class ReportRepository {
                 rs.getBigDecimal(4),
                 rs.getBigDecimal(5),
                 rs.getBigDecimal(6), rs.getBoolean(7), rs.getBigDecimal(8)),
-        experiments());
+        experiments(), id);
+  }
+
+  public BigDecimal entryPrice(String id, Side opening) {
+    return db.queryForObject("""
+        select t.price from orders o join trades t on t.order_id=o.id
+        where o.portfolio=? and o.side=? order by t.at_time desc limit 1
+        """, BigDecimal.class, id, opening.name());
   }
 
   public record PositionStats(long trades, BigDecimal purchasePrice, BigDecimal opening) {}

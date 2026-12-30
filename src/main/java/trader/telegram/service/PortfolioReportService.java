@@ -85,13 +85,22 @@ record PortfolioReportService(
             ? AiFormatter.spent(queries.calls(report.startedAt())) : null);
   }
 
+  String accounts(boolean trades) {
+    var out = new StringBuilder();
+    for (var mode : List.of(Mode.ALGO, Mode.MULTI_AGENT)) {
+      var id = properties.id(Market.STOCK, mode);
+      if (!properties.modes().contains(mode) && !portfolios.openOrPending().contains(id)) continue;
+      var p = portfolios.load(id);
+      out.append("\n\n").append(PortfolioFormatter.portfolio(id, p, queries.stats(id)));
+      if (trades) {
+        out.append("\nЗакрытые позиции · итог ").append(signed(p.realized()));
+        for (var t : queries.trades(id)) out.append("\n\n").append(PortfolioFormatter.trade(t));
+      }
+    }
+    return out.toString();
+  }
+
   String trades() {
-    var active = ids();
-    var rows = queries.trades().stream().map(t ->
-        (active.contains(t.portfolio()) ? "" : "Отключённая стратегия · ")
-            + PortfolioFormatter.trade(t)).toList();
-    return "📈 <b>Сделки · Сбербанк</b>\n"
-        + mode() + " · время Самары\n\n"
-        + (rows.isEmpty() ? "Сделок пока нет." : String.join("\n\n", rows));
+    return "📈 <b>Сделки · Сбербанк</b>\nПоследние операции · время Самары" + accounts(true);
   }
 }

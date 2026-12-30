@@ -90,12 +90,13 @@ class TelegramTradingNotifierTest {
   @Test
   void navigation() {
     var nav = new TelegramNavigation();
-    assertEquals(5, nav.keyboard("/start").get("inline_keyboard").size());
+    assertEquals(List.of("/status", "/analysis", "/trades", "/settings"), TelegramNavigation.MENU);
+    assertEquals(2, nav.keyboard("/start").get("inline_keyboard").size());
     for (String page : TelegramNavigation.MENU) {
       var rows = nav.keyboard(page).get("inline_keyboard");
       assertEquals("/start", rows.getLast().getFirst().get("callback_data"));
     }
-    assertTrue(nav.keyboard("/summary").toString().contains("/models"));
+    assertFalse(nav.keyboard("/summary").toString().contains("/models"));
   }
 
   @Test

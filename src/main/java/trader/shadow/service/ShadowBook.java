@@ -23,6 +23,7 @@ import trader.shadow.repository.AgentMemory;
 import trader.shadow.repository.AgentMemory.*;
 import trader.shadow.repository.ShadowPlanRepository;
 import trader.shadow.repository.ShadowPlanRepository.Live;
+import trader.trading.event.TradingNotifier;
 
 @Component
 public record ShadowBook(
@@ -35,7 +36,26 @@ public record ShadowBook(
     RiskService risk,
     PaperTradingService paper,
     @org.springframework.beans.factory.annotation.Value("${agent.multi-paper:false}")
-        boolean paperMode) {
+        boolean paperMode,
+    TradingNotifier notifier) {
+  @org.springframework.beans.factory.annotation.Autowired
+  public ShadowBook {}
+
+  public ShadowBook(AgentMemory memory, ShadowPlanRepository plans, TradingProperties settings,
+      PortfolioRepository portfolios, ResearchRepository registry, SberMarket market,
+      RiskService risk, PaperTradingService paper, boolean paperMode) {
+    this(memory, plans, settings, portfolios, registry, market, risk, paper, paperMode, null);
+  }
+
+  private void notifyTrader(java.util.function.Consumer<TradingNotifier> event) {
+    if (notifier == null) return;
+    try {
+      event.accept(notifier);
+    } catch (RuntimeException unavailable) {
+      org.slf4j.LoggerFactory.getLogger(ShadowBook.class).warn("event=trade_notification_failed");
+    }
+  }
+
   private static final ZoneId MSK = ZoneId.of("Europe/Moscow");
 
   public String portfolio() {
@@ -209,7 +229,8 @@ public record ShadowBook(
       }
       if (!plans.advance(plan, REVIEW, APPROVED, review)) return;
       if (!allowed(s, plan) || !validReview(fresh, plan)) plans.end(plan, INVALIDATED, "STALE");
-      else plans.advance(plan, APPROVED, ACTIVE, null);
+      else if (plans.advance(plan, APPROVED, ACTIVE, null) && paperMode)
+        notifyTrader(n -> n.planActivated(plan));
     } catch (Exception e) {
       plans.end(plan, REJECTED, "REVIEW_FAILED");
       throw e;
@@ -282,9 +303,14 @@ public record ShadowBook(
           || peak.compareTo(account.peak()) != 0) portfolios.markPaper(portfolio(), account);
       return false;
     }
-    var fill = paper.execute(account.shorted() ? Side.BUY : Side.SELL, account.qty().doubleValue(), account.mark());
+    var side = account.shorted() ? Side.BUY : Side.SELL;
+    var before = account.realized();
+    var fill = paper.execute(side, account.qty().doubleValue(), account.mark());
     if (!portfolios.executePlan(portfolio(), account, plan, quote, fill, reason, null))
       throw new IllegalStateException("Повторить защиту с актуальным портфелем");
+    var cause = reason.equals("SIGNAL") ? "Защитный сигнал" : reason;
+    notifyTrader(n -> n.orderSettled(new TradingNotifier.Receipt(portfolio(), side, fill,
+        account.cash(), account.realized().subtract(before), cause)));
     return true;
   }
 
@@ -335,12 +361,14 @@ public record ShadowBook(
           closing ? account.qty().doubleValue() : risk.size(account, Market.STOCK, Side.BUY);
       if (qty <= 0 || plan.decision() == null && !closing && market.signal(p.frame(), p.spec(), now) != side) return;
       if (paperMode) {
-        portfolios.executePlan(
+        var before = account.realized();
+        var fill = paper.execute(side, qty, price);
+        boolean executed = portfolios.executePlan(
             portfolio(),
             account,
             plan,
             q,
-            paper.execute(side, qty, price),
+            fill,
             null,
             () -> {
               if (!allowed(live.original(), plan)) return false;
@@ -352,6 +380,9 @@ public record ShadowBook(
                       || (p.hourMsk() == check.atZone(MSK).getHour()
                           && market.signal(p.frame(), p.spec(), check) == side));
             });
+        if (executed) notifyTrader(n -> n.orderSettled(new TradingNotifier.Receipt(portfolio(),
+            side, fill, account.cash(), closing ? account.realized().subtract(before) : null,
+            plan.entry())));
         return;
       }
       plans.trigger(plan, q.at(), price, qty);
