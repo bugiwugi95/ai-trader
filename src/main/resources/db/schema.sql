@@ -207,3 +207,14 @@ alter table settings
   add column editing_budget text,
   add column proposed_tokens bigint check (proposed_tokens >= 0),
   add column confirmation bigint;
+
+--changeset trader:15
+create table model_failures (
+  decision_id bigint primary key,
+  snapshot uuid,
+  model text not null,
+  role text,
+  error_code text not null,
+  response_excerpt text,
+  created_at timestamptz not null default clock_timestamp()
+);

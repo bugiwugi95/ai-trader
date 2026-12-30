@@ -35,6 +35,10 @@ final class DecisionParser {
   }
 
   AiDecisionService.Decision parse(String content, String symbol) {
+    return parse(content, symbol, true);
+  }
+
+  AiDecisionService.Decision parse(String content, String symbol, boolean ignoreExtra) {
     JsonNode node;
     try {
       node = reader.readTree(unwrap(content));
@@ -44,8 +48,9 @@ final class DecisionParser {
     }
     if (node == null
         || !node.isObject()
-        || node.size() != FIELDS.size()
         || !FIELDS.stream().allMatch(node::has))
+      throw new InvalidDecisionException("Отсутствуют обязательные поля решения");
+    if (!ignoreExtra && node.size() != FIELDS.size())
       throw new InvalidDecisionException("Нужны ровно пять полей решения");
     if (!symbol.equals(node.get("instrument").textValue()))
       throw new InvalidDecisionException("Тикер не совпадает с запросом");

@@ -51,7 +51,7 @@ class TradingSkillCatalogTest {
             () -> TradingSkillCatalog.verify(s.id(), s.version(), s.sha256(), new byte[1]));
       }
     }
-    assertEquals(15, hashes.size());
+    assertEquals(16, hashes.size());
     assertThrows(IllegalArgumentException.class, () -> catalog.load("../application", 1, TRADER));
     assertThrows(IllegalArgumentException.class, () -> catalog.load("trade-execution", 2, TRADER));
     assertThrows(IllegalArgumentException.class, () -> catalog.load("decision-review", 1, TRADER));

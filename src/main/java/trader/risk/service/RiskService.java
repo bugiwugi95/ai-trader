@@ -36,6 +36,16 @@ public record RiskService(TradingProperties properties) {
     if (portfolio.shorted() || portfolio.equity().signum() <= 0) return 0;
     if (side == Side.SELL) return portfolio.qty().doubleValue();
     if (side != Side.BUY || portfolio.qty().signum() > 0 || !limit(portfolio).isEmpty()) return 0;
+    return affordableSize(portfolio, market);
+  }
+
+  public double maxPaperEntrySize(Portfolio portfolio) {
+    if (portfolio.qty().signum() != 0 || portfolio.cash().signum() <= 0
+        || portfolio.equity().signum() <= 0 || portfolio.mark().signum() <= 0) return 0;
+    return affordableSize(portfolio, Market.STOCK);
+  }
+
+  private double affordableSize(Portfolio portfolio, Market market) {
     var budget = portfolio.cash().min(valueOf(properties.position()).multiply(portfolio.equity()));
     var step = valueOf(market.step());
     var cost =

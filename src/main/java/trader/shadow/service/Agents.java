@@ -48,6 +48,7 @@ public record Agents(
               DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES,
               DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
               DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+          .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
           .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
           .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
           .build();
@@ -87,9 +88,9 @@ public record Agents(
 
   Decision decide(Snapshot s, Object context) throws Exception {
     return ask(s, Model.MAX, AgentRole.TRADER, Decision.class, """
-        Ты главный трейдер SBER. Ищи прибыль после расходов в обоих направлениях. Сам оцени свечи, уровни, импульс и риск.
+        Ты главный трейдер SBER. Торгуй на виртуальные деньги. Сам выбирай моменты входа и выхода. Сам оцени свечи, уровни, импульс и риск.
         Lite, Ultra и Pro — необязательные справки. Их отсутствие или несогласие не препятствует сделке.
-        При обоснованном преимуществе принимай ограниченный риск без ожидания идеального сигнала. Квоты сделок нет.
+        Прибыль после расходов не обязательна. Квоты сделок нет.
         Без позиции выбирай OPEN_LONG или обеспеченный OPEN_SHORT. С позицией выбирай CLOSE при исчерпании идеи или для фиксации прибыли.
         HOLD допустим в обоих случаях. Укажи конкретную причину ожидания или удержания.
         Задай исполнимый диапазон входа или выхода. Для исполнения сейчас включи текущую цену и запас на движение следующей котировки.
@@ -99,7 +100,7 @@ public record Agents(
         OPEN_LONG: 0 < stop <= cancelAt < low <= high < target <= 1000000000.
         OPEN_SHORT: 0 < target < low <= high < cancelAt <= stop <= 1000000000.
         До входа касание цели тоже отменяет план. Учитывай обе комиссии и проскальзывание,
-        stopLoss и takeProfit — предельные доли для всего диапазона. reason по-русски до 180 символов, обоснуй движение.
+        стоп и цель выбирай сам. reason по-русски до 180 символов, обоснуй движение.
         Направление и цены примера условны. Выбери действие только по данным.
         Пример формата:
         {"frame":"M1","action":"OPEN_LONG","low":300,"high":300.1,"seconds":180,"stop":298,"target":303,"cancelAt":299,"reason":"Пробой с ростом объёма"}
@@ -248,58 +249,79 @@ public record Agents(
             pro ? Purpose.RESEARCH : Purpose.TRADING,
             s.id());
     memory.begin(s, role, model, skills, s.captured().plusSeconds(pro ? 86400 * 30 : 300));
-    Long decision = null;
-    String stage = "freshness";
-    int chars = 0;
-    String shape = "none";
-    try {
-      checkFresh(s, pro, until);
-      stage = "queue";
-      var answer = queue.submit(key, prompt.toString(), until).join();
-      decision = answer.decisionId();
-      stage = "freshness";
-      checkFresh(s, pro, until);
-      var text = answer.reply().text();
-      chars = text == null ? 0 : text.length();
-      if (text != null) {
-        String body = text.strip();
-        shape = body.startsWith("{") ? (body.endsWith("}") ? "object" : "open_object")
-            : body.startsWith("```") ? "fence" : body.isEmpty() ? "empty" : "other";
+    String request = prompt.toString();
+    for (int attempt = 1; ; attempt++) {
+      Long decision = null;
+      String text = null;
+      String stage = "freshness";
+      int chars = 0;
+      String shape = "none";
+      try {
+        checkFresh(s, pro, until);
+        stage = "queue";
+        var answer = queue.submit(key, request, until).join();
+        decision = answer.decisionId();
+        stage = "freshness";
+        checkFresh(s, pro, until);
+        text = answer.reply().text();
+        chars = text == null ? 0 : text.length();
+        if (text != null) {
+          String body = text.strip();
+          shape = body.startsWith("{") ? (body.endsWith("}") ? "object" : "open_object")
+              : body.startsWith("```") ? "fence" : body.isEmpty() ? "empty" : "other";
+        }
+        stage = "contract";
+        var value = parse(answer.content(), type);
+        if (value instanceof Analysis analysis && !s.market().frames().containsKey(analysis.frame()))
+          throw new IllegalArgumentException("FRAME");
+        if (value instanceof Decision d) {
+          if (!s.market().frames().containsKey(d.frame())) throw new IllegalArgumentException("FRAME");
+          boolean flat = s.portfolio().qty().signum() == 0;
+          if (d.action() != TradeAction.HOLD && flat == (d.action() == TradeAction.CLOSE))
+            throw new IllegalArgumentException("POSITION");
+        }
+        stage = "persist";
+        if (pro) memory.linkDataset(tools.storeDataset(dataset), s.id());
+        decisions.complete(decision, role.name(), memory.json(value));
+        memory.finish(s, role, value, null);
+        return value;
+      } catch (Exception e) {
+        String reason = failure(e);
+        if (reason.equals("TIMEOUT") && !pro
+            && !Instant.now().isBefore(s.market().quote().at().plusSeconds(60)))
+          reason = "STALE_QUOTE";
+        var cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+        var location = cause instanceof com.fasterxml.jackson.core.JsonProcessingException json
+            ? json.getLocation() : null;
+        var detail = cause instanceof com.fasterxml.jackson.databind.exc.ValueInstantiationException v
+            ? v.getType().getRawClass().getSimpleName() : cause.getClass().getSimpleName();
+        if (cause instanceof com.fasterxml.jackson.databind.exc.ValueInstantiationException
+            && cause.getCause() instanceof IllegalArgumentException invalid) {
+          String rule = String.valueOf(invalid.getMessage());
+          if (Set.of("TIME_WINDOW", "ACTION_SPEC", "PRICE_RANGE", "PRICE_SCALE",
+              "LEVELS", "REASON", "PATTERN", "FRAME", "HYPOTHESIS").contains(rule)) detail += "." + rule;
+        }
+        if (cause instanceof IllegalArgumentException invalid
+            && ("FRAME".equals(invalid.getMessage()) || "POSITION".equals(invalid.getMessage())))
+          detail = invalid.getMessage();
+        String code = reason + "." + detail;
+        if (cause.getCause() instanceof InvalidDecisionPrices prices) detail += prices.values;
+        org.slf4j.LoggerFactory.getLogger(Agents.class).warn(
+            "event=agent_rejected role={} model={} snapshot={} stage={} reason={} detail={} shape={} chars={} offset={} age_ms={}",
+            role, model, s.id(), stage, reason, detail, shape, chars,
+            location == null ? -1 : location.getCharOffset(),
+            Duration.between(s.captured(), Instant.now()).toMillis());
+        if (decision != null) decisions.reject(decision, reason);
+        if ("contract".equals(stage) && decision != null) {
+          decisions.recordFailure(decision, code, text);
+          if (attempt == 1) {
+            request = GigaChatQueue.correction(prompt.toString(), code);
+            continue;
+          }
+        }
+        memory.finish(s, role, null, reason);
+        throw e;
       }
-      stage = "contract";
-      var value = parse(text, type);
-      if (value instanceof Analysis analysis && !s.market().frames().containsKey(analysis.frame()))
-        throw new IllegalArgumentException("FRAME");
-      stage = "persist";
-      if (pro) memory.linkDataset(tools.storeDataset(dataset), s.id());
-      decisions.complete(decision, role.name(), memory.json(value));
-      memory.finish(s, role, value, null);
-      return value;
-    } catch (Exception e) {
-      String reason = failure(e);
-      if (reason.equals("TIMEOUT") && !pro
-          && !Instant.now().isBefore(s.market().quote().at().plusSeconds(60)))
-        reason = "STALE_QUOTE";
-      var cause = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
-      var location = cause instanceof com.fasterxml.jackson.core.JsonProcessingException json
-          ? json.getLocation() : null;
-      var detail = cause instanceof com.fasterxml.jackson.databind.exc.ValueInstantiationException v
-          ? v.getType().getRawClass().getSimpleName() : cause.getClass().getSimpleName();
-      if (cause instanceof com.fasterxml.jackson.databind.exc.ValueInstantiationException
-          && cause.getCause() instanceof IllegalArgumentException invalid) {
-        String rule = String.valueOf(invalid.getMessage());
-        if (Set.of("TIME_WINDOW", "ACTION_SPEC", "PRICE_RANGE", "PRICE_SCALE",
-            "LEVELS", "REASON", "PATTERN", "FRAME", "HYPOTHESIS").contains(rule)) detail += "." + rule;
-      }
-      if (cause.getCause() instanceof InvalidDecisionPrices prices) detail += prices.values;
-      org.slf4j.LoggerFactory.getLogger(Agents.class).warn(
-          "event=agent_rejected role={} model={} snapshot={} stage={} reason={} detail={} shape={} chars={} offset={} age_ms={}",
-          role, model, s.id(), stage, reason, detail, shape, chars,
-          location == null ? -1 : location.getCharOffset(),
-          Duration.between(s.captured(), Instant.now()).toMillis());
-      memory.finish(s, role, null, reason);
-      if (decision != null) decisions.reject(decision, reason);
-      throw e;
     }
   }
 

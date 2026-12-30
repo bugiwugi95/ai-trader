@@ -197,7 +197,7 @@ class ShadowTest {
     assertTrue(trader.telegram.mapper.AiFormatter.result(AgentRole.OBSERVER, rows, false)
         .contains(message));
     if (reason.equals("STALE_QUOTE")) verifyNoInteractions(provider);
-    else if (!reason.equals("TIMEOUT")) verify(budgets).tokens(1, 100);
+    else if (!reason.equals("TIMEOUT")) verify(budgets, times(2)).tokens(1, 100);
   }
 
   private void evidence() throws Exception {
@@ -552,6 +552,26 @@ class ShadowTest {
   }
 
   @Test
+  void traderCorrectsInvalidResponseOnce() throws Exception {
+    var provider = mock(AiProvider.class);
+    when(provider.ask(eq(Model.MAX), anyString())).thenReturn(
+        new AiProvider.Reply(50, true, "{"),
+        new AiProvider.Reply(100, true, """
+            {"action":"OPEN_LONG","frame":"M1","low":299,"high":300,"seconds":180,
+             "stop":270,"target":300.01,"cancelAt":290,"reason":"Пробой","extra":true}
+            """));
+    var cfg = TestSettings.stock();
+    var trader = new Agents(memory, beans.catalog(), new GigaChatQueue(provider, cfg, budgets),
+        cfg, budgets, beans.tools(), fixture.market);
+    book.propose(book.snapshot("PLAN"), trader);
+    verify(provider, times(2)).ask(eq(Model.MAX), anyString());
+    verify(provider).ask(eq(Model.MAX), contains("Исправь предыдущий ответ"));
+    verify(budgets).tokens(1, 50);
+    verify(budgets).tokens(1, 100);
+    assertEquals(State.ACTIVE, book.plans().live().orElseThrow().state());
+  }
+
+  @Test
   void staleAndMalformedTraderFailClosed() throws Exception {
     agents.observe(book.snapshot("CONTROL"));
     evidence();
@@ -671,6 +691,17 @@ class ShadowTest {
     assertEquals(
         "OBSERVER",
         db.queryForObject("select agent_role from decisions where id=?", String.class, key));
+    decisions.recordFailure(key, "INVALID_FIELDS", """
+        {"action":"HOLD","low":-1,"reason":"SECRET_MARKER","SECRET_MARKER":{"high":123456}}
+        """);
+    var excerpt = db.queryForObject("select response_excerpt from model_failures where decision_id=?",
+        String.class, key);
+    assertTrue(excerpt.contains("HOLD") && excerpt.contains("-1"));
+    assertFalse(excerpt.contains("SECRET_MARKER") || excerpt.contains("123456"));
+    db.update("update model_failures set created_at=now()-interval '8 days' where decision_id=?", key);
+    decisions.purgeFailures();
+    assertEquals(0, db.queryForObject("select count(*) from model_failures where decision_id=?",
+        Integer.class, key));
     db.update("update settings set generation=generation+1");
     assertTrue(
         decisions

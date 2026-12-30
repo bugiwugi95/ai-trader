@@ -80,13 +80,20 @@ public class AiDecisionService {
         decisions.tokens(key, 0);
       } else {
         var task = new GigaChatQueue.Key(id, mode, m, Purpose.TRADING, snapshot.id());
-        var answer = await(queue.submit(task, prompt, snapshot.expires(properties.demo())));
-        key = answer.decisionId();
-        try {
-          d = parser.parse(answer.reply().text(), symbol);
-        } catch (InvalidDecisionException e) {
-          decisions.reject(key, e.getMessage());
-          throw e;
+        boolean paperSber = Market.STOCK.symbol().equals(symbol) && !properties.external(Market.STOCK, mode);
+        String request = prompt;
+        for (int attempt = 1; ; attempt++) {
+          var answer = await(queue.submit(task, request, snapshot.expires(properties.demo())));
+          key = answer.decisionId();
+          try {
+            d = parser.parse(answer.content(), symbol, paperSber);
+            break;
+          } catch (InvalidDecisionException e) {
+            decisions.reject(key, e.getMessage());
+            decisions.recordFailure(key, e.getMessage(), answer.reply().text());
+            if (!paperSber || attempt == 2) throw e;
+            request = GigaChatQueue.correction(prompt, e.getMessage());
+          }
         }
       }
       boolean unclear = d.review || d.confidence < properties.confidence();

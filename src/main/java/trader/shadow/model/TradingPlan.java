@@ -76,27 +76,6 @@ public record TradingPlan(
       return new Proposal(null, frame, action, low, high, seconds, hour);
     }
 
-    public boolean safe(Limits limits) {
-      if (stop.signum() == 0) return true;
-      var one = BigDecimal.ONE;
-      var fee = BigDecimal.valueOf(limits.fee());
-      var slip = BigDecimal.valueOf(limits.slippage());
-      var loss = BigDecimal.valueOf(limits.stopLoss());
-      var profit = BigDecimal.valueOf(limits.takeProfit());
-      var cost = one.add(fee).multiply(one.add(slip));
-      var proceeds = one.subtract(fee).multiply(one.subtract(slip));
-      if (action == TradeAction.OPEN_SHORT) {
-        var entry = low.multiply(proceeds);
-        return stop.multiply(cost).compareTo(entry.multiply(one.add(loss))) <= 0
-            && target.multiply(cost).compareTo(entry) < 0
-            && target.compareTo(high.multiply(proceeds).multiply(one.subtract(profit))) >= 0;
-      }
-      var entry = high.multiply(cost);
-      return stop.multiply(proceeds).compareTo(entry.multiply(one.subtract(loss))) >= 0
-          && target.multiply(proceeds).compareTo(entry) > 0
-          && target.compareTo(low.multiply(cost).multiply(one.add(profit))) <= 0;
-    }
-
     public boolean cancelled(BigDecimal price) {
       return !hit(price).isEmpty() || switch (action) {
         case OPEN_LONG -> price.compareTo(cancelAt) <= 0;

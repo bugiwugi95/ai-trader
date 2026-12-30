@@ -6,6 +6,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import org.springframework.stereotype.Service;
 import trader.ai.client.AiProvider;
+import trader.ai.exception.InvalidDecisionException;
 import trader.ai.repository.DecisionRepository;
 import trader.config.TradingProperties;
 import trader.config.TradingProperties.*;
@@ -16,7 +17,18 @@ public final class GigaChatQueue {
 
   public record Key(String portfolio, Mode mode, Model model, Purpose purpose, UUID snapshot) {}
 
-  public record Answer(long decisionId, AiProvider.Reply reply) {}
+  public record Answer(long decisionId, AiProvider.Reply reply) {
+    public String content() {
+      if (!reply.complete())
+        throw new InvalidDecisionException("Генерация не завершена");
+      return reply.text();
+    }
+  }
+
+  public static String correction(String prompt, String code) {
+    return "Исправь предыдущий ответ (" + code
+        + "). Верни один полный JSON по схеме, проверь поля, типы и диапазоны.\n" + prompt;
+  }
 
   record Job(Key key, String prompt, Instant expires, CompletableFuture<Answer> result) {}
 
